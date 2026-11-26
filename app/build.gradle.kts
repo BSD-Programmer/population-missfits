@@ -3,19 +3,20 @@ plugins {
 }
 
 android {
-    namespace = "com.populationmisfits.vr"
+    namespace = "com.rebelcitizens.vr"
     compileSdk = 34
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.populationmisfits.vr"
+        applicationId = "com.rebelcitizens.vr"
         minSdk = 29
-        targetSdk = 32
-        versionCode = 100
-        versionName = "1.0.0-v1"
+        targetSdk = 34
+        versionCode = 104
+        versionName = "1.0.4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
+            debugSymbolLevel = "FULL"
         }
 
         externalNativeBuild {
@@ -27,12 +28,20 @@ android {
     }
 
     lint {
-        checkReleaseBuilds = false
-        abortOnError = false
+        checkReleaseBuilds = true
+        abortOnError = true
+        // Quest releases are intentionally arm64-only, and OkHttp 4.12 is the
+        // newest line compatible with this API 34 / AGP 8.3 toolchain.
+        disable += setOf("ChromeOsAbiSupport", "GradleDependency")
     }
 
     buildFeatures {
         prefab = true
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     buildTypes {
@@ -57,8 +66,13 @@ android {
             useLegacyPackaging = true
         }
     }
+
+    androidResources {
+        noCompress += listOf("glb")
+    }
 }
 
 dependencies {
     implementation("org.khronos.openxr:openxr_loader_for_android:1.1.38")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

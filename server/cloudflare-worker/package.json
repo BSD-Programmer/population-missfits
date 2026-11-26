@@ -1,0 +1,17 @@
+{
+  "name": "cloudflare-worker",
+  "version": "1.0.4",
+  "description": "Rebel Citizens Western Europe multiplayer room Worker",
+  "type": "module",
+  "main": "worker.js",
+  "scripts": {
+    "check": "node --check worker.js && wrangler deploy --dry-run",
+    "types": "wrangler types"
+  },
+  "keywords": [],
+  "author": "Rebel Citizens",
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "wrangler": "^4.168.0"
+  }
+}

@@ -1,4 +1,5 @@
 #include "customs_map.h"
+#include "map_builder.h"
 #include <sstream>
 #include <fstream>
 #include <iomanip>
@@ -33,6 +34,15 @@ AABB MapObject::computeWorldBounds() const {
             halfExtents = {0.8f * scale.x, 0.20f * scale.y, 0.8f * scale.z};
             break;
         case MapAssetType::NeonArchway:    halfExtents = {2.8f * scale.x, 3.5f * scale.y, 0.8f * scale.z}; break;
+        case MapAssetType::BuildingBlock:  halfExtents = {3.4f * scale.x, 6.0f * scale.y, 4.6f * scale.z}; break;
+        case MapAssetType::FireEscape:     halfExtents = {1.7f * scale.x, 4.5f * scale.y, 2.6f * scale.z}; break;
+        case MapAssetType::SkyBridge:      halfExtents = {14.2f * scale.x, 0.9f * scale.y, 1.4f * scale.z}; break;
+        case MapAssetType::RooftopHvac:    halfExtents = {1.6f * scale.x, 1.2f * scale.y, 1.3f * scale.z}; break;
+        case MapAssetType::PipeRun:        halfExtents = {0.45f * scale.x, 0.45f * scale.y, 3.0f * scale.z}; break;
+        case MapAssetType::NeonStorefront: halfExtents = {0.35f * scale.x, 2.2f * scale.y, 2.8f * scale.z}; break;
+        case MapAssetType::JerseyBarrier:  halfExtents = {2.0f * scale.x, 0.65f * scale.y, 0.45f * scale.z}; break;
+        case MapAssetType::PoliceCruiser:  halfExtents = {1.15f * scale.x, 1.15f * scale.y, 2.45f * scale.z}; break;
+        case MapAssetType::WetStreet:      halfExtents = {12.5f * scale.x, 0.03f * scale.y, 27.0f * scale.z}; break;
     }
 
     // Account for 90-degree / arbitrary yaw rotation on horizontal footprint
@@ -67,6 +77,14 @@ uint32_t CustomMap::computeComplexityCost() const {
     for (const auto& obj : objects) {
         switch (obj.type) {
             case MapAssetType::SniperTower: total += 45; break;
+            case MapAssetType::BuildingBlock: total += 60; break;
+            case MapAssetType::FireEscape:
+            case MapAssetType::SkyBridge:
+            case MapAssetType::PoliceCruiser: total += 40; break;
+            case MapAssetType::RooftopHvac:
+            case MapAssetType::PipeRun:
+            case MapAssetType::NeonStorefront:
+            case MapAssetType::JerseyBarrier: total += 25; break;
             case MapAssetType::NeonArchway: total += 35; break;
             case MapAssetType::HexPillar:
             case MapAssetType::ClimbWall:
@@ -92,7 +110,7 @@ void CustomsSystem::initializeBuiltInMaps(const std::string& storageDirPath) {
     maps_.clear();
     nextObjectId_ = 100;
 
-    createHexCitadelMap();
+    createCyberpunkDistrictMap();
     createNeonSpireArenaMap();
     createSkybridgeClashMap();
 
@@ -105,11 +123,15 @@ void CustomsSystem::initializeBuiltInMaps(const std::string& storageDirPath) {
     openLanSocket(hostedRoom_.udpPort);
 }
 
+void CustomsSystem::createCyberpunkDistrictMap() {
+    maps_.push_back(MapBuilder::buildCyberpunkDistrict(nextObjectId_));
+}
+
 void CustomsSystem::createHexCitadelMap() {
     CustomMap m;
     m.mapId = "hex-citadel-v1";
     m.title = "Hex Citadel";
-    m.author = "Population Misfits Studio";
+    m.author = "Rebel Citizens Studio";
     m.description = "Symmetrical vertical battle citadel with central 15m sniper spire, climbable hex bastions, jump pads, and aerial glide lanes.";
     m.upvotes = 1420;
 
@@ -347,10 +369,9 @@ bool CustomsSystem::recolorObject(uint32_t objectId, MaterialSwatch newSwatch) {
 }
 
 std::string CustomsSystem::exportMapCode(const CustomMap& map) {
-    // Compact human-shareable Map Code format:
-    // PM1|<mapId>|<title>|<author>|t,m,x,y,z,yaw,sx,sy,sz;...
+    // Compact human-shareable Map Code format.
     std::ostringstream ss;
-    ss << "PM1|" << map.mapId << "|" << map.title << "|" << map.author << "|";
+    ss << "RC2|" << map.mapId << "|" << map.title << "|" << map.author << "|";
     ss << std::fixed << std::setprecision(1);
     for (size_t i = 0; i < map.objects.size(); ++i) {
         const auto& o = map.objects[i];
@@ -366,7 +387,7 @@ std::string CustomsSystem::exportMapCode(const CustomMap& map) {
 }
 
 bool CustomsSystem::importMapCode(const std::string& code, CustomMap& outMap) {
-    if (code.rfind("PM1|", 0) != 0) return false;
+    if (code.rfind("RC2|", 0) != 0 && code.rfind("PM1|", 0) != 0) return false;
     std::vector<std::string> sections;
     std::stringstream ss(code);
     std::string item;
@@ -378,7 +399,7 @@ bool CustomsSystem::importMapCode(const std::string& code, CustomMap& outMap) {
     outMap.mapId = sections[1];
     outMap.title = sections[2];
     outMap.author = sections[3];
-    outMap.description = "Imported via Population Misfits Share Code";
+    outMap.description = "Imported via Rebel Citizens Share Code";
     outMap.upvotes = 1;
     outMap.objects.clear();
 
@@ -396,7 +417,7 @@ bool CustomsSystem::importMapCode(const std::string& code, CustomMap& outMap) {
         if (vals.size() >= 9) {
             MapObject o;
             o.id = idCounter++;
-            o.type = static_cast<MapAssetType>(static_cast<int>(vals[0]) % 13);
+            o.type = static_cast<MapAssetType>(static_cast<int>(vals[0]) % 22);
             o.material = static_cast<MaterialSwatch>(static_cast<int>(vals[1]) % 8);
             o.position = {vals[2], vals[3], vals[4]};
             o.yawDegrees = vals[5];
@@ -414,7 +435,7 @@ bool CustomsSystem::importMapCode(const std::string& code, CustomMap& outMap) {
 std::string CustomsSystem::serializeMapJson(const CustomMap& map) {
     std::ostringstream ss;
     ss << "{\n"
-       << "  \"schema\": \"population-misfits-custom-map-v1\",\n"
+       << "  \"schema\": \"rebel-citizens-custom-map-v2\",\n"
        << "  \"mapId\": \"" << map.mapId << "\",\n"
        << "  \"title\": \"" << map.title << "\",\n"
        << "  \"author\": \"" << map.author << "\",\n"
@@ -560,6 +581,15 @@ const char* CustomsSystem::getAssetTypeName(MapAssetType type) {
         case MapAssetType::WeaponSpawner:     return "Weapon Spawner Pad";
         case MapAssetType::ShieldSodaSpawner: return "Shield Soda Spawner";
         case MapAssetType::NeonArchway:       return "Neon Hex Archway";
+        case MapAssetType::BuildingBlock:     return "Multi-Story Building";
+        case MapAssetType::FireEscape:        return "Steel Fire Escape";
+        case MapAssetType::SkyBridge:         return "Overhead Skybridge";
+        case MapAssetType::RooftopHvac:       return "Rooftop HVAC";
+        case MapAssetType::PipeRun:            return "Industrial Pipe Run";
+        case MapAssetType::NeonStorefront:     return "Neon Storefront";
+        case MapAssetType::JerseyBarrier:      return "Concrete Jersey Barrier";
+        case MapAssetType::PoliceCruiser:      return "Armored Police Cruiser";
+        case MapAssetType::WetStreet:          return "Wet Asphalt Street";
     }
     return "Hex Asset";
 }
@@ -578,6 +608,16 @@ const char* CustomsSystem::getSwatchName(MaterialSwatch swatch) {
     return "Cobalt Steel";
 }
 
+const char* CustomsSystem::getStorefrontLabel(uint8_t subType) {
+    static constexpr const char* labels[] = {
+        "REBEL CITIZENS VR",
+        "RAMEN",
+        "KIROSHI",
+        "CYBER WARE"
+    };
+    return labels[subType % 4u];
+}
+
 void CustomsSystem::appendMapObjectGeometry(MeshData& mesh, const MapObject& obj, bool highlighted) {
     AABB b = obj.computeWorldBounds();
     Color4 col = obj.getMaterialColor();
@@ -592,7 +632,150 @@ void CustomsSystem::appendMapObjectGeometry(MeshData& mesh, const MapObject& obj
     float rx = (b.max.x - b.min.x) * 0.5f;
     float rz = (b.max.z - b.min.z) * 0.5f;
 
-    if (obj.type == MapAssetType::SniperTower) {
+    if (obj.type == MapAssetType::BuildingBlock) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, topCenter, rx, rz, rx * 0.97f, rz * 0.97f, col, 1);
+        const float height = b.max.y - b.min.y;
+        const float facadeX = obj.position.x < 0.0f ? b.max.x + 0.015f : b.min.x - 0.015f;
+        const Color4 warmWindow{1.8f, 0.78f, 0.22f, 1.0f};
+        const Color4 coolWindow{0.16f, 1.25f, 1.8f, 1.0f};
+        for (int floor = 0; floor < 5; ++floor) {
+            const float y = b.min.y + 1.6f + static_cast<float>(floor) * (height / 5.5f);
+            for (int bay = -1; bay <= 1; ++bay) {
+                const float z = obj.position.z + static_cast<float>(bay) * rz * 0.52f;
+                const Color4 windowColor = ((floor + bay) & 1) ? warmWindow : coolWindow;
+                CharacterSystem::appendHexPrism(
+                    mesh,
+                    {facadeX, y - 0.38f, z},
+                    {facadeX, y + 0.38f, z},
+                    0.025f, rz * 0.14f, 0.025f, rz * 0.14f,
+                    windowColor, 7);
+            }
+        }
+        // Rooftop parapet and antenna mast.
+        CharacterSystem::appendHexPrism(
+            mesh, {obj.position.x, b.max.y, obj.position.z},
+            {obj.position.x, b.max.y + 0.35f, obj.position.z},
+            rx * 0.94f, rz * 0.94f, rx, rz, {0.08f, 0.10f, 0.14f, 1.0f}, 1);
+        CharacterSystem::appendHexPrism(
+            mesh, {obj.position.x, b.max.y + 0.25f, obj.position.z},
+            {obj.position.x, b.max.y + 2.5f, obj.position.z},
+            0.08f, 0.08f, 0.025f, 0.025f, {0.35f, 0.40f, 0.48f, 1.0f}, 7);
+    } else if (obj.type == MapAssetType::FireEscape) {
+        for (int level = 0; level < 4; ++level) {
+            const float y = b.min.y + 1.1f + static_cast<float>(level) * 2.05f;
+            CharacterSystem::appendHexPrism(
+                mesh, {b.min.x, y, obj.position.z}, {b.max.x, y, obj.position.z},
+                0.08f, rz, 0.08f, rz, col, 7);
+            const float direction = (level & 1) ? -1.0f : 1.0f;
+            CharacterSystem::appendHexPrism(
+                mesh,
+                {obj.position.x - direction * rx * 0.75f, y, b.min.z},
+                {obj.position.x + direction * rx * 0.75f, y + 1.75f, b.max.z},
+                0.055f, 0.055f, 0.055f, 0.055f,
+                {0.26f, 0.29f, 0.34f, 1.0f}, 7, false);
+        }
+    } else if (obj.type == MapAssetType::SkyBridge) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, topCenter, rx, rz, rx, rz, col, 1);
+        CharacterSystem::appendHexPrism(
+            mesh, {b.min.x, b.max.y, b.min.z}, {b.max.x, b.max.y + 1.8f, b.min.z},
+            0.09f, 0.09f, 0.09f, 0.09f, {0.18f, 0.22f, 0.28f, 1.0f}, 7, false);
+        CharacterSystem::appendHexPrism(
+            mesh, {b.min.x, b.max.y, b.max.z}, {b.max.x, b.max.y + 1.8f, b.max.z},
+            0.09f, 0.09f, 0.09f, 0.09f, {0.18f, 0.22f, 0.28f, 1.0f}, 7, false);
+        CharacterSystem::appendHexPrism(
+            mesh, {b.min.x, b.max.y + 1.8f, obj.position.z},
+            {b.max.x, b.max.y + 1.8f, obj.position.z},
+            0.12f, rz, 0.12f, rz, {0.08f, 0.10f, 0.14f, 0.92f}, 1);
+    } else if (obj.type == MapAssetType::RooftopHvac) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, topCenter, rx, rz, rx * 0.92f, rz * 0.92f, col, 1);
+        for (int blade = 0; blade < 6; ++blade) {
+            const float angle = static_cast<float>(blade) * (kPi / 3.0f);
+            const Vec3 edge = {obj.position.x + std::cos(angle) * rx * 0.68f,
+                               b.max.y + 0.08f,
+                               obj.position.z + std::sin(angle) * rz * 0.68f};
+            CharacterSystem::appendHexPrism(
+                mesh, {obj.position.x, b.max.y + 0.08f, obj.position.z}, edge,
+                0.05f, 0.05f, 0.025f, 0.025f,
+                {0.07f, 0.09f, 0.12f, 1.0f}, 7, false);
+        }
+    } else if (obj.type == MapAssetType::PipeRun) {
+        for (int pipe = -1; pipe <= 1; ++pipe) {
+            const float x = obj.position.x + static_cast<float>(pipe) * 0.24f;
+            CharacterSystem::appendHexPrism(
+                mesh, {x, obj.position.y + 0.18f, b.min.z},
+                {x, obj.position.y + 0.18f, b.max.z},
+                0.10f, 0.10f, 0.10f, 0.10f, col, 7);
+        }
+    } else if (obj.type == MapAssetType::NeonStorefront) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, topCenter, rx, rz, rx, rz,
+            {0.04f, 0.05f, 0.08f, 1.0f}, 1);
+        const Color4 neon{col.r * 2.6f, col.g * 2.6f, col.b * 2.6f, 1.0f};
+        const int bars = 4 + static_cast<int>(obj.subType);
+        for (int bar = 0; bar < bars; ++bar) {
+            const float t = static_cast<float>(bar) / static_cast<float>(std::max(1, bars - 1));
+            CharacterSystem::appendHexPrism(
+                mesh,
+                {obj.position.x, b.min.y + 0.55f + t * 2.7f, b.min.z + 0.10f},
+                {obj.position.x, b.min.y + 0.55f + t * 2.7f, b.max.z - 0.10f},
+                0.032f, 0.032f, 0.032f, 0.032f, neon, 7, false);
+        }
+    } else if (obj.type == MapAssetType::JerseyBarrier) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, topCenter,
+            rx, rz, rx * 0.78f, rz * 0.48f,
+            {0.42f, 0.44f, 0.46f, 1.0f}, 1);
+        CharacterSystem::appendHexPrism(
+            mesh, {b.min.x, b.max.y + 0.03f, obj.position.z},
+            {b.max.x, b.max.y + 0.03f, obj.position.z},
+            0.08f, 0.08f, 0.08f, 0.08f, col, 7, false);
+    } else if (obj.type == MapAssetType::PoliceCruiser) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, {obj.position.x, b.min.y + 0.72f, obj.position.z},
+            rx, rz, rx * 0.92f, rz * 0.92f, col, 1);
+        CharacterSystem::appendHexPrism(
+            mesh, {obj.position.x, b.min.y + 0.72f, obj.position.z},
+            {obj.position.x, b.max.y, obj.position.z},
+            rx * 0.70f, rz * 0.58f, rx * 0.52f, rz * 0.42f,
+            {0.10f, 0.13f, 0.18f, 1.0f}, 1);
+        CharacterSystem::appendHexPrism(
+            mesh, {obj.position.x - 0.42f, b.max.y + 0.03f, obj.position.z},
+            {obj.position.x + 0.42f, b.max.y + 0.03f, obj.position.z},
+            0.08f, 0.18f, 0.08f, 0.18f,
+            {2.2f, 0.05f, 0.12f, 1.0f}, 7);
+        CharacterSystem::appendHexPrism(
+            mesh, {obj.position.x, b.max.y + 0.035f, obj.position.z - 0.18f},
+            {obj.position.x, b.max.y + 0.035f, obj.position.z + 0.18f},
+            0.08f, 0.08f, 0.08f, 0.08f,
+            {0.05f, 0.45f, 2.5f, 1.0f}, 7);
+    } else if (obj.type == MapAssetType::WetStreet) {
+        CharacterSystem::appendHexPrism(
+            mesh, bottomCenter, topCenter, rx, rz, rx, rz,
+            {0.025f, 0.035f, 0.052f, 1.0f}, 2);
+        // Crosswalk and puddle reflection strips carry HDR cyan/magenta bounce.
+        for (int stripe = -4; stripe <= 4; ++stripe) {
+            CharacterSystem::appendHexPrism(
+                mesh,
+                {static_cast<float>(stripe) * 1.15f, b.max.y + 0.01f, -3.0f},
+                {static_cast<float>(stripe) * 1.15f, b.max.y + 0.025f, 3.0f},
+                0.34f, 0.34f, 0.34f, 0.34f,
+                {0.55f, 0.58f, 0.62f, 0.72f}, 2);
+        }
+        for (int puddle = 0; puddle < 6; ++puddle) {
+            const float x = -7.0f + static_cast<float>(puddle) * 2.7f;
+            const float z = (puddle & 1) ? -10.0f : 12.0f;
+            CharacterSystem::appendHexPrism(
+                mesh, {x, b.max.y + 0.012f, z}, {x, b.max.y + 0.022f, z},
+                1.1f, 0.62f, 1.1f, 0.62f,
+                (puddle & 1)
+                    ? Color4{0.08f, 0.55f, 1.45f, 0.45f}
+                    : Color4{1.25f, 0.08f, 0.92f, 0.45f},
+                7);
+        }
+    } else if (obj.type == MapAssetType::SniperTower) {
         // Multi-tiered hexagonal spire with sniper perch ring
         Vec3 midCenter{obj.position.x, b.min.y + (b.max.y - b.min.y) * 0.78f, obj.position.z};
         CharacterSystem::appendHexPrism(mesh, bottomCenter, midCenter, rx, rz, rx * 0.68f, rz * 0.68f, col, 1);

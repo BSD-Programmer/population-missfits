@@ -5,7 +5,9 @@ app/build/
 app/.cxx/
 local.properties
 *.keystore
-build-host/
+build-host*/
+node_modules/
+keystore.properties
 
 # IDE / OS
 .idea/

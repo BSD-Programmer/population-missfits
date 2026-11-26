@@ -2,10 +2,13 @@
 #include "character_skin.h"
 #include "customs_map.h"
 #include "battle_gameplay.h"
+#include "asset_catalog.h"
+#include "gltf_loader.h"
 #include "gles3_renderer.h"
 
 #if defined(__ANDROID__)
 #include <android/log.h>
+#include <android/asset_manager.h>
 #include <android/native_activity.h>
 #include <android_native_app_glue.h>
 #include <EGL/egl.h>
@@ -18,12 +21,16 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <algorithm>
 #include <ctime>
 #include <cstring>
+#include <deque>
+#include <mutex>
+#include <string>
 #include <vector>
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "PopMisfitsVR", __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "PopMisfitsVR", __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "RebelCitizensVR", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "RebelCitizensVR", __VA_ARGS__)
 
 namespace misfits {
 
@@ -32,6 +39,12 @@ struct SwapchainBuffer {
     int32_t width = 0;
     int32_t height = 0;
     std::vector<XrSwapchainImageOpenGLESKHR> images;
+};
+
+struct VisualBounds {
+    Vec3 min{0.0f, 0.0f, 0.0f};
+    Vec3 max{0.0f, 0.0f, 0.0f};
+    bool valid = false;
 };
 
 struct QuestVrApp {
@@ -51,8 +64,9 @@ struct QuestVrApp {
     XrInstance xrInstance = XR_NULL_HANDLE;
     XrSystemId xrSystemId = XR_NULL_SYSTEM_ID;
     XrSession xrSession = XR_NULL_HANDLE;
-    XrSpace xrLocalSpace = XR_NULL_HANDLE;
+    XrSpace xrAppSpace = XR_NULL_HANDLE;
     XrSpace xrHeadSpace = XR_NULL_HANDLE;
+    bool usingStageSpace = false;
     XrSessionState xrSessionState = XR_SESSION_STATE_UNKNOWN;
 
     std::vector<XrViewConfigurationView> viewConfigs;
@@ -62,6 +76,7 @@ struct QuestVrApp {
     // OpenXR Actions (Oculus Touch Controllers)
     XrActionSet actionSet = XR_NULL_HANDLE;
     XrAction handPoseAction = XR_NULL_HANDLE;
+    XrAction handAimPoseAction = XR_NULL_HANDLE;
     XrAction thumbstickAction = XR_NULL_HANDLE;
     XrAction triggerAction = XR_NULL_HANDLE;
     XrAction squeezeAction = XR_NULL_HANDLE;
@@ -69,21 +84,234 @@ struct QuestVrApp {
     XrAction buttonBAction = XR_NULL_HANDLE;
     XrAction buttonXAction = XR_NULL_HANDLE;
     XrAction buttonYAction = XR_NULL_HANDLE;
+    XrAction grenadeCycleAction = XR_NULL_HANDLE;
+    XrAction grenadePinAction = XR_NULL_HANDLE;
     XrPath handSubactionPaths[2] = {XR_NULL_PATH, XR_NULL_PATH};
     XrSpace handSpaces[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+    XrSpace handAimSpaces[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
 
     Gles3Renderer renderer;
     BattleEngine battleEngine;
     VRControllerInput vrInput;
+    StandingCalibration standingCalibration;
+    bool previousGrenadePin = false;
+    jclass backendBridgeClass = nullptr;
+    jmethodID backendPublishMethod = nullptr;
+    jmethodID backendShutdownMethod = nullptr;
+    JNIEnv* backendJniEnv = nullptr;
+    bool backendThreadAttached = false;
+    float networkPublishAccumulator = 0.0f;
+    std::vector<GlbAsset> operatorAssets;
+    std::vector<GlbAsset> firearmAssets;
+    std::vector<VisualBounds> operatorBounds;
+    std::vector<VisualBounds> firearmBounds;
 
     double lastTimeSec = 0.0;
     float elapsedSec = 0.0f;
 };
 
+enum class NetworkEventKind : uint8_t {
+    PlayerState,
+    PlayerLeft
+};
+
+struct NetworkEvent {
+    NetworkEventKind kind = NetworkEventKind::PlayerState;
+    std::string playerId;
+    Vec3 footPosition;
+    float yawRad = 0.0f;
+    float health = 100.0f;
+    int weapon = 0;
+};
+
+static std::mutex gNetworkEventMutex;
+static std::deque<NetworkEvent> gNetworkEvents;
+
 static double getMonotonicSeconds() {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
+}
+
+static VisualBounds computeVisualBounds(const GlbAsset& asset) {
+    VisualBounds bounds;
+    for (const GlbMesh& mesh : asset.meshes) {
+        for (const Vertex& vertex : mesh.geometry.vertices) {
+            if (!bounds.valid) {
+                bounds.min = vertex.pos;
+                bounds.max = vertex.pos;
+                bounds.valid = true;
+            } else {
+                bounds.min.x = std::min(bounds.min.x, vertex.pos.x);
+                bounds.min.y = std::min(bounds.min.y, vertex.pos.y);
+                bounds.min.z = std::min(bounds.min.z, vertex.pos.z);
+                bounds.max.x = std::max(bounds.max.x, vertex.pos.x);
+                bounds.max.y = std::max(bounds.max.y, vertex.pos.y);
+                bounds.max.z = std::max(bounds.max.z, vertex.pos.z);
+            }
+        }
+    }
+    return bounds;
+}
+
+static bool loadPackagedVisualAssets(QuestVrApp& state) {
+    AAssetManager* manager = state.app && state.app->activity
+        ? state.app->activity->assetManager
+        : nullptr;
+    if (!manager) return false;
+
+    for (const OperatorAsset& catalogEntry : AssetCatalog::operators()) {
+        GlbAsset asset;
+        GlbLoadError error;
+        if (!GlbLoader::loadFromAndroidAsset(
+                manager, catalogEntry.assetPath, asset, error)) {
+            LOGE("Operator asset %s failed: %s",
+                 catalogEntry.assetPath.c_str(), error.message.c_str());
+            return false;
+        }
+        state.operatorBounds.push_back(computeVisualBounds(asset));
+        state.operatorAssets.push_back(std::move(asset));
+    }
+    for (const FirearmAsset& catalogEntry : AssetCatalog::firearms()) {
+        GlbAsset asset;
+        GlbLoadError error;
+        if (!GlbLoader::loadFromAndroidAsset(
+                manager, catalogEntry.assetPath, asset, error)) {
+            LOGE("Firearm asset %s failed: %s",
+                 catalogEntry.assetPath.c_str(), error.message.c_str());
+            return false;
+        }
+        state.firearmBounds.push_back(computeVisualBounds(asset));
+        state.firearmAssets.push_back(std::move(asset));
+    }
+    LOGI("Loaded %zu operator and %zu firearm GLB visual profiles",
+         state.operatorAssets.size(), state.firearmAssets.size());
+    return true;
+}
+
+static uint32_t remoteCombatantId(const std::string& playerId) {
+    uint32_t hash = 2166136261u;
+    for (const unsigned char value : playerId) {
+        hash = (hash ^ value) * 16777619u;
+    }
+    return (hash | 0x80000000u);
+}
+
+static bool initializeWeurBackend(QuestVrApp& state) {
+    if (!state.app || !state.app->activity || !state.app->activity->vm ||
+        !state.app->activity->clazz) {
+        return false;
+    }
+    JNIEnv* env = nullptr;
+    if (state.app->activity->vm->GetEnv(
+            reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
+        if (state.app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            return false;
+        }
+        state.backendThreadAttached = true;
+    }
+    state.backendJniEnv = env;
+    jclass localBridge = env->FindClass("com/rebelcitizens/vr/BackendBridge");
+    if (!localBridge) {
+        env->ExceptionClear();
+        LOGE("BackendBridge class unavailable");
+        return false;
+    }
+    state.backendBridgeClass =
+        static_cast<jclass>(env->NewGlobalRef(localBridge));
+    env->DeleteLocalRef(localBridge);
+    if (!state.backendBridgeClass) return false;
+
+    const jmethodID start = env->GetStaticMethodID(
+        state.backendBridgeClass, "start", "(Landroid/content/Context;)V");
+    state.backendPublishMethod = env->GetStaticMethodID(
+        state.backendBridgeClass, "publishState", "(FFFFFFI)V");
+    state.backendShutdownMethod = env->GetStaticMethodID(
+        state.backendBridgeClass, "shutdown", "()V");
+    if (!start || !state.backendPublishMethod || !state.backendShutdownMethod) {
+        env->ExceptionClear();
+        LOGE("BackendBridge multiplayer methods unavailable");
+        return false;
+    }
+    env->CallStaticVoidMethod(
+        state.backendBridgeClass, start, state.app->activity->clazz);
+    if (env->ExceptionCheck()) {
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+        LOGE("Unable to start WEUR multiplayer bridge");
+        return false;
+    }
+    return true;
+}
+
+static void drainWeurNetworkEvents(QuestVrApp& state) {
+    std::deque<NetworkEvent> pending;
+    {
+        std::lock_guard<std::mutex> lock(gNetworkEventMutex);
+        pending.swap(gNetworkEvents);
+    }
+    for (const NetworkEvent& event : pending) {
+        const uint32_t id = remoteCombatantId(event.playerId);
+        if (event.kind == NetworkEventKind::PlayerLeft) {
+            state.battleEngine.removeRemoteCombatant(id);
+            continue;
+        }
+        const std::string displayName =
+            "WEUR-" + event.playerId.substr(0, std::min<size_t>(8, event.playerId.size()));
+        const int weaponIndex = std::clamp(event.weapon, 0, 4);
+        state.battleEngine.upsertRemoteCombatant(
+            id,
+            displayName,
+            event.footPosition,
+            event.yawRad,
+            event.health,
+            static_cast<WeaponClass>(weaponIndex));
+    }
+}
+
+static void publishWeurPlayerState(QuestVrApp& state, float dt) {
+    if (!state.backendJniEnv || !state.backendBridgeClass ||
+        !state.backendPublishMethod) {
+        return;
+    }
+    state.networkPublishAccumulator += std::max(dt, 0.0f);
+    if (state.networkPublishAccumulator < 0.05f) return;
+    state.networkPublishAccumulator =
+        std::fmod(state.networkPublishAccumulator, 0.05f);
+    const CombatantState& player = state.battleEngine.getLocalPlayer();
+    state.backendJniEnv->CallStaticVoidMethod(
+        state.backendBridgeClass,
+        state.backendPublishMethod,
+        player.footPosition.x,
+        player.footPosition.y,
+        player.footPosition.z,
+        player.yawRad,
+        player.health,
+        static_cast<jint>(player.equippedWeapon));
+    if (state.backendJniEnv->ExceptionCheck()) {
+        state.backendJniEnv->ExceptionClear();
+        LOGE("WEUR multiplayer state publish failed");
+    }
+}
+
+static void shutdownWeurBackend(QuestVrApp& state) {
+    if (!state.backendJniEnv) return;
+    if (state.backendBridgeClass && state.backendShutdownMethod) {
+        state.backendJniEnv->CallStaticVoidMethod(
+            state.backendBridgeClass, state.backendShutdownMethod);
+        if (state.backendJniEnv->ExceptionCheck()) {
+            state.backendJniEnv->ExceptionClear();
+        }
+    }
+    if (state.backendBridgeClass) {
+        state.backendJniEnv->DeleteGlobalRef(state.backendBridgeClass);
+        state.backendBridgeClass = nullptr;
+    }
+    if (state.backendThreadAttached && state.app && state.app->activity &&
+        state.app->activity->vm) {
+        state.app->activity->vm->DetachCurrentThread();
+    }
+    state.backendJniEnv = nullptr;
 }
 
 static bool initEglContext(QuestVrApp& state) {
@@ -147,6 +375,7 @@ static bool initOpenXrActions(QuestVrApp& state) {
     };
 
     createAction(XR_ACTION_TYPE_POSE_INPUT,    "hand_pose",  "Hand Grip Pose", true,  state.handPoseAction);
+    createAction(XR_ACTION_TYPE_POSE_INPUT,    "hand_aim_pose", "Hand Aim Pose", true, state.handAimPoseAction);
     createAction(XR_ACTION_TYPE_VECTOR2F_INPUT,"thumbstick", "Thumbstick",     true,  state.thumbstickAction);
     createAction(XR_ACTION_TYPE_FLOAT_INPUT,   "trigger",    "Index Trigger",  true,  state.triggerAction);
     createAction(XR_ACTION_TYPE_FLOAT_INPUT,   "squeeze",    "Grip Squeeze",   true,  state.squeezeAction);
@@ -154,6 +383,8 @@ static bool initOpenXrActions(QuestVrApp& state) {
     createAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_b",   "Button B",       false, state.buttonBAction);
     createAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_x",   "Button X",       false, state.buttonXAction);
     createAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "button_y",   "Button Y",       false, state.buttonYAction);
+    createAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "grenade_cycle", "Cycle Grenade", false, state.grenadeCycleAction);
+    createAction(XR_ACTION_TYPE_BOOLEAN_INPUT, "grenade_pin", "Grenade Pin", false, state.grenadePinAction);
 
     auto bind = [&](XrAction act, const char* pathStr) -> XrActionSuggestedBinding {
         XrPath p = XR_NULL_PATH;
@@ -164,6 +395,8 @@ static bool initOpenXrActions(QuestVrApp& state) {
     std::vector<XrActionSuggestedBinding> bindings = {
         bind(state.handPoseAction,   "/user/hand/left/input/grip/pose"),
         bind(state.handPoseAction,   "/user/hand/right/input/grip/pose"),
+        bind(state.handAimPoseAction,"/user/hand/left/input/aim/pose"),
+        bind(state.handAimPoseAction,"/user/hand/right/input/aim/pose"),
         bind(state.thumbstickAction, "/user/hand/left/input/thumbstick"),
         bind(state.thumbstickAction, "/user/hand/right/input/thumbstick"),
         bind(state.triggerAction,    "/user/hand/left/input/trigger/value"),
@@ -173,7 +406,9 @@ static bool initOpenXrActions(QuestVrApp& state) {
         bind(state.buttonAAction,    "/user/hand/right/input/a/click"),
         bind(state.buttonBAction,    "/user/hand/right/input/b/click"),
         bind(state.buttonXAction,    "/user/hand/left/input/x/click"),
-        bind(state.buttonYAction,    "/user/hand/left/input/y/click")
+        bind(state.buttonYAction,    "/user/hand/left/input/y/click"),
+        bind(state.grenadeCycleAction, "/user/hand/right/input/thumbstick/click"),
+        bind(state.grenadePinAction, "/user/hand/left/input/trigger/click")
     };
 
     XrPath touchProfile = XR_NULL_PATH;
@@ -190,6 +425,8 @@ static bool initOpenXrActions(QuestVrApp& state) {
         asciSpace.subactionPath = state.handSubactionPaths[i];
         asciSpace.poseInActionSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
         xrCreateActionSpace(state.xrSession, &asciSpace, &state.handSpaces[i]);
+        asciSpace.action = state.handAimPoseAction;
+        xrCreateActionSpace(state.xrSession, &asciSpace, &state.handAimSpaces[i]);
     }
 
     XrSessionActionSetsAttachInfo attachInfo{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
@@ -225,10 +462,10 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
 
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
     ici.next = &androidCreateInfo;
-    std::strncpy(ici.applicationInfo.applicationName, "Population Misfits", XR_MAX_APPLICATION_NAME_SIZE);
-    ici.applicationInfo.applicationVersion = 100;
-    std::strncpy(ici.applicationInfo.engineName, "MisfitHexVREngine", XR_MAX_ENGINE_NAME_SIZE);
-    ici.applicationInfo.engineVersion = 100;
+    std::strncpy(ici.applicationInfo.applicationName, "Rebel Citizens", XR_MAX_APPLICATION_NAME_SIZE);
+    ici.applicationInfo.applicationVersion = 104;
+    std::strncpy(ici.applicationInfo.engineName, "RebelCitizensEngine", XR_MAX_ENGINE_NAME_SIZE);
+    ici.applicationInfo.engineVersion = 104;
     ici.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
     ici.enabledExtensionCount = 2;
     ici.enabledExtensionNames = enabledExts;
@@ -265,9 +502,20 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
     }
 
     XrReferenceSpaceCreateInfo rsci{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
-    rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
     rsci.poseInReferenceSpace.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
-    xrCreateReferenceSpace(state.xrSession, &rsci, &state.xrLocalSpace);
+    if (XR_SUCCEEDED(xrCreateReferenceSpace(state.xrSession, &rsci, &state.xrAppSpace))) {
+        state.usingStageSpace = true;
+        LOGI("Using OpenXR STAGE reference space");
+    } else {
+        rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+        if (XR_FAILED(xrCreateReferenceSpace(state.xrSession, &rsci, &state.xrAppSpace))) {
+            LOGE("Unable to create STAGE or LOCAL OpenXR reference space");
+            return false;
+        }
+        state.usingStageSpace = false;
+        LOGI("STAGE unavailable; using calibrated LOCAL reference space");
+    }
 
     rsci.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     xrCreateReferenceSpace(state.xrSession, &rsci, &state.xrHeadSpace);
@@ -307,7 +555,7 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
 
     initOpenXrActions(state);
     state.openXrActive = true;
-    LOGI("Population Misfits OpenXR 6DoF Stereo Runtime Initialized (%u views)", viewCount);
+    LOGI("Rebel Citizens OpenXR 6DoF Stereo Runtime Initialized (%u views)", viewCount);
     return true;
 }
 
@@ -339,11 +587,19 @@ static void pollOpenXrEventsAndActions(QuestVrApp& state, XrTime predictedDispla
     syncInfo.activeActionSets = &activeSet;
     xrSyncActions(state.xrSession, &syncInfo);
 
+    bool headPositionValid = false;
+    bool gripPositionValid[2] = {false, false};
+    bool aimPositionValid[2] = {false, false};
+    Vec3 rawHead = state.vrInput.headPos;
+    Vec3 rawGrip[2] = {state.vrInput.leftHandPos, state.vrInput.rightHandPos};
+    Vec3 rawAim[2] = {state.vrInput.leftAimPos, state.vrInput.rightAimPos};
+
     // Head pose
     XrSpaceLocation headLoc{XR_TYPE_SPACE_LOCATION};
-    if (XR_SUCCEEDED(xrLocateSpace(state.xrHeadSpace, state.xrLocalSpace, predictedDisplayTime, &headLoc))) {
+    if (XR_SUCCEEDED(xrLocateSpace(state.xrHeadSpace, state.xrAppSpace, predictedDisplayTime, &headLoc))) {
         if (headLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
-            state.vrInput.headPos = {headLoc.pose.position.x, headLoc.pose.position.y, headLoc.pose.position.z};
+            rawHead = {headLoc.pose.position.x, headLoc.pose.position.y, headLoc.pose.position.z};
+            headPositionValid = true;
         }
         if (headLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) {
             state.vrInput.headRot = {
@@ -357,12 +613,46 @@ static void pollOpenXrEventsAndActions(QuestVrApp& state, XrTime predictedDispla
 
     // Left & Right Touch Controllers
     for (int h = 0; h < 2; ++h) {
+        XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
         XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
-        if (XR_SUCCEEDED(xrLocateSpace(state.handSpaces[h], state.xrLocalSpace, predictedDisplayTime, &loc))) {
+        loc.next = &velocity;
+        if (XR_SUCCEEDED(xrLocateSpace(state.handSpaces[h], state.xrAppSpace, predictedDisplayTime, &loc))) {
             Vec3 pos{loc.pose.position.x, loc.pose.position.y, loc.pose.position.z};
             Quat rot{loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w};
-            if (h == 0) { state.vrInput.leftHandPos = pos; state.vrInput.leftHandRot = rot; }
-            else        { state.vrInput.rightHandPos = pos; state.vrInput.rightHandRot = rot; }
+            gripPositionValid[h] = (loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+            rawGrip[h] = pos;
+            if (h == 0) {
+                state.vrInput.leftHandRot = rot;
+            } else {
+                state.vrInput.rightHandRot = rot;
+                if (velocity.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) {
+                    state.vrInput.rightHandLinearVelocity = {
+                        velocity.linearVelocity.x,
+                        velocity.linearVelocity.y,
+                        velocity.linearVelocity.z
+                    };
+                }
+            }
+        }
+
+        XrSpaceLocation aimLocation{XR_TYPE_SPACE_LOCATION};
+        if (XR_SUCCEEDED(xrLocateSpace(
+                state.handAimSpaces[h], state.xrAppSpace, predictedDisplayTime, &aimLocation))) {
+            rawAim[h] = {
+                aimLocation.pose.position.x,
+                aimLocation.pose.position.y,
+                aimLocation.pose.position.z
+            };
+            aimPositionValid[h] =
+                (aimLocation.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+            Quat aimRotation{
+                aimLocation.pose.orientation.x,
+                aimLocation.pose.orientation.y,
+                aimLocation.pose.orientation.z,
+                aimLocation.pose.orientation.w
+            };
+            if (h == 0) state.vrInput.leftAimRot = aimRotation;
+            else state.vrInput.rightAimRot = aimRotation;
         }
 
         XrActionStateGetInfo getInfo{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -404,6 +694,123 @@ static void pollOpenXrEventsAndActions(QuestVrApp& state, XrTime predictedDispla
     state.vrInput.buttonBPressed = readBool(state.buttonBAction);
     state.vrInput.buttonXPressed = readBool(state.buttonXAction);
     state.vrInput.buttonYPressed = readBool(state.buttonYAction);
+    state.vrInput.grenadeCyclePressed = readBool(state.grenadeCycleAction);
+    const bool grenadePin = readBool(state.grenadePinAction);
+    state.vrInput.grenadePinHeld = grenadePin;
+    state.vrInput.grenadeThrowReleased = state.previousGrenadePin && !grenadePin;
+    state.previousGrenadePin = grenadePin;
+
+    if (!state.usingStageSpace && headPositionValid) {
+        state.standingCalibration.observeTrackingHeadHeight(
+            rawHead.y,
+            state.vrInput.buttonAPressed ||
+            (state.vrInput.buttonAPressed && state.vrInput.buttonXPressed)
+        );
+    }
+    auto floorRelative = [&](const Vec3& position) {
+        return state.usingStageSpace
+            ? position
+            : state.standingCalibration.toFloorRelative(position);
+    };
+    if (headPositionValid) state.vrInput.headPos = floorRelative(rawHead);
+    if (gripPositionValid[0]) state.vrInput.leftHandPos = floorRelative(rawGrip[0]);
+    if (gripPositionValid[1]) state.vrInput.rightHandPos = floorRelative(rawGrip[1]);
+    if (aimPositionValid[0]) state.vrInput.leftAimPos = floorRelative(rawAim[0]);
+    if (aimPositionValid[1]) state.vrInput.rightAimPos = floorRelative(rawAim[1]);
+}
+
+static void renderPackagedVisualAssets(
+    QuestVrApp& state,
+    const Mat4& viewProjection,
+    const Vec3& cameraPosition
+) {
+    const std::vector<CombatantState>& combatants = state.battleEngine.getCombatants();
+    const std::vector<OperatorAsset>& operatorCatalog = AssetCatalog::operators();
+    for (size_t combatantIndex = 1; combatantIndex < combatants.size(); ++combatantIndex) {
+        const CombatantState& combatant = combatants[combatantIndex];
+        if (!combatant.alive || state.operatorAssets.empty()) continue;
+        const size_t profile = (combatantIndex - 1) % state.operatorAssets.size();
+        const VisualBounds& bounds = state.operatorBounds[profile];
+        if (!bounds.valid) continue;
+        const float height = std::max(0.001f, bounds.max.y - bounds.min.y);
+        const float scale = 1.78f / height;
+        const Vec3 center{
+            (bounds.min.x + bounds.max.x) * 0.5f,
+            bounds.min.y,
+            (bounds.min.z + bounds.max.z) * 0.5f
+        };
+        const Quat rotation = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, combatant.yawRad);
+        const Vec3 translation = combatant.footPosition - rotation.rotate(center * scale);
+        const Mat4 model = Mat4::trs(translation, rotation, {scale, scale, scale});
+        for (const GlbMesh& mesh : state.operatorAssets[profile].meshes) {
+            state.renderer.renderMesh(
+                mesh.geometry, viewProjection, cameraPosition, state.elapsedSec, model);
+        }
+
+        // Sculpted clearcoat visor and armor accents preserve the four faction silhouettes.
+        MeshData overlay;
+        const Vec3 visorCenter = combatant.footPosition +
+            rotation.rotate({0.0f, 1.63f, -0.12f});
+        const Color4 visor = operatorCatalog[profile].visorEmissive;
+        CharacterSystem::appendHexPrism(
+            overlay,
+            visorCenter + Vec3{0.0f, -0.055f, 0.0f},
+            visorCenter + Vec3{0.0f, 0.055f, 0.0f},
+            0.115f, 0.035f, 0.105f, 0.032f,
+            {visor.r * 2.4f, visor.g * 2.4f, visor.b * 2.4f, 0.88f}, 7);
+        if (profile > 0) {
+            for (int side : {-1, 1}) {
+                const Vec3 shoulder = combatant.footPosition +
+                    rotation.rotate({0.24f * static_cast<float>(side), 1.42f, 0.0f});
+                CharacterSystem::appendHexPrism(
+                    overlay, shoulder - Vec3{0.0f, 0.04f, 0.0f},
+                    shoulder + Vec3{0.02f * static_cast<float>(side), 0.07f, 0.0f},
+                    profile >= 2 ? 0.11f : 0.085f, 0.09f,
+                    profile >= 2 ? 0.095f : 0.07f, 0.075f,
+                    {0.12f, 0.14f, 0.18f, 1.0f}, 7);
+            }
+        }
+        state.renderer.renderMesh(
+            overlay, viewProjection, cameraPosition, state.elapsedSec);
+    }
+
+    if (combatants.empty() || state.firearmAssets.empty()) return;
+    const CombatantState& player = combatants[0];
+    const size_t weaponIndex = std::min(
+        static_cast<size_t>(player.equippedWeapon), state.firearmAssets.size() - 1);
+    const VisualBounds& bounds = state.firearmBounds[weaponIndex];
+    if (!bounds.valid) return;
+    const Vec3 extents = bounds.max - bounds.min;
+    const float longest = std::max({extents.x, extents.y, extents.z, 0.001f});
+    const float scale = 0.52f / longest;
+    const Vec3 center = (bounds.min + bounds.max) * 0.5f;
+    const Quat playerYaw = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, player.yawRad);
+    const Quat rotation = playerYaw * state.vrInput.rightAimRot;
+    const Vec3 desiredCenter =
+        player.footPosition + playerYaw.rotate(state.vrInput.rightAimPos) +
+        rotation.forward() * 0.16f;
+    const Vec3 translation = desiredCenter - rotation.rotate(center * scale);
+    const Mat4 model = Mat4::trs(translation, rotation, {scale, scale, scale});
+    for (const GlbMesh& mesh : state.firearmAssets[weaponIndex].meshes) {
+        state.renderer.renderMesh(
+            mesh.geometry, viewProjection, cameraPosition, state.elapsedSec, model);
+    }
+
+    // Diegetic holo optic and ammo counter geometry layered on every firearm profile.
+    MeshData weaponOverlay;
+    const Color4 optic = AssetCatalog::firearms()[weaponIndex].opticEmissive;
+    const Vec3 opticBase = desiredCenter + rotation.up() * 0.075f;
+    CharacterSystem::appendHexPrism(
+        weaponOverlay, opticBase, opticBase + rotation.up() * 0.055f,
+        0.045f, 0.025f, 0.035f, 0.018f,
+        {optic.r * 2.2f, optic.g * 2.2f, optic.b * 2.2f, 0.9f}, 7);
+    const Vec3 counterStart = desiredCenter + rotation.right() * 0.055f;
+    CharacterSystem::appendHexPrism(
+        weaponOverlay, counterStart, counterStart + rotation.forward() * 0.06f,
+        0.018f, 0.008f, 0.018f, 0.008f,
+        {optic.r * 1.8f, optic.g * 1.8f, optic.b * 1.8f, 1.0f}, 7);
+    state.renderer.renderMesh(
+        weaponOverlay, viewProjection, cameraPosition, state.elapsedSec);
 }
 
 static void renderOpenXrStereoFrame(QuestVrApp& state, float dt) {
@@ -423,15 +830,19 @@ static void renderOpenXrStereoFrame(QuestVrApp& state, float dt) {
 
     if (frameState.shouldRender) {
         pollOpenXrEventsAndActions(state, frameState.predictedDisplayTime);
+        drainWeurNetworkEvents(state);
         state.battleEngine.tick(dt, state.vrInput);
+        publishWeurPlayerState(state, dt);
 
         MeshData worldMesh, hudMesh;
         state.battleEngine.buildFrameGeometry(state.vrInput, worldMesh, hudMesh);
+        state.renderer.renderShadowMap(
+            worldMesh, state.battleEngine.getLocalPlayer().footPosition);
 
         XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
         locateInfo.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         locateInfo.displayTime = frameState.predictedDisplayTime;
-        locateInfo.space = state.xrLocalSpace;
+        locateInfo.space = state.xrAppSpace;
 
         XrViewState viewState{XR_TYPE_VIEW_STATE};
         uint32_t viewCountOutput = 0;
@@ -472,6 +883,7 @@ static void renderOpenXrStereoFrame(QuestVrApp& state, float dt) {
 
             state.renderer.beginEyeFrame(sb.width, sb.height, sb.images[imgIdx].image, skyCol);
             state.renderer.renderMesh(worldMesh, viewProj, eyeWorldPos, state.elapsedSec);
+            renderPackagedVisualAssets(state, viewProj, eyeWorldPos);
             state.renderer.renderMesh(hudMesh, viewProj, eyeWorldPos, state.elapsedSec);
             state.renderer.endEyeFrame();
 
@@ -485,7 +897,7 @@ static void renderOpenXrStereoFrame(QuestVrApp& state, float dt) {
             projViews[i].subImage.imageRect.extent = {sb.width, sb.height};
         }
 
-        layer.space = state.xrLocalSpace;
+        layer.space = state.xrAppSpace;
         layer.viewCount = viewCountOutput;
         layer.views = projViews.data();
         layers.push_back(reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer));
@@ -505,7 +917,9 @@ static void renderFallbackSimulatorFrame(QuestVrApp& state, float dt) {
     // Smooth demo patrol & combat input when running in 2D Android window fallback
     state.vrInput.leftThumbstick = {std::sin(state.elapsedSec * 0.5f) * 0.4f, 0.6f};
     state.vrInput.rightTrigger = (std::fmod(state.elapsedSec, 1.8f) < 0.35f) ? 0.9f : 0.0f;
+    drainWeurNetworkEvents(state);
     state.battleEngine.tick(dt, state.vrInput);
+    publishWeurPlayerState(state, dt);
 
     MeshData worldMesh, hudMesh;
     state.battleEngine.buildFrameGeometry(state.vrInput, worldMesh, hudMesh);
@@ -521,8 +935,10 @@ static void renderFallbackSimulatorFrame(QuestVrApp& state, float dt) {
     Mat4 projMat = Mat4::perspectiveAsymmetric(-0.8f, 0.8f, 0.5f, -0.5f, 0.1f, 150.0f);
     Mat4 vp = projMat * viewMat;
 
+    state.renderer.renderShadowMap(worldMesh, player.footPosition);
     state.renderer.beginEyeFrame(w, h, 0, {0.05f, 0.09f, 0.18f, 1.0f});
     state.renderer.renderMesh(worldMesh, vp, camPos, state.elapsedSec);
+    renderPackagedVisualAssets(state, vp, camPos);
     state.renderer.renderMesh(hudMesh, vp, camPos, state.elapsedSec);
     state.renderer.endEyeFrame();
 
@@ -561,6 +977,60 @@ static void handleAppCmd(android_app* app, int32_t cmd) {
 
 } // namespace misfits
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_rebelcitizens_vr_BackendBridge_nativeOnPlayerState(
+    JNIEnv* env,
+    jclass,
+    jstring playerId,
+    jfloat x,
+    jfloat y,
+    jfloat z,
+    jfloat yaw,
+    jfloat health,
+    jint weapon
+) {
+    if (!env || !playerId) return;
+    const jsize length = env->GetStringUTFLength(playerId);
+    if (length <= 0 || length > 64) return;
+    const char* utf = env->GetStringUTFChars(playerId, nullptr);
+    if (!utf) return;
+    misfits::NetworkEvent event;
+    event.kind = misfits::NetworkEventKind::PlayerState;
+    event.playerId.assign(utf, static_cast<size_t>(length));
+    event.footPosition = {x, y, z};
+    event.yawRad = yaw;
+    event.health = health;
+    event.weapon = weapon;
+    env->ReleaseStringUTFChars(playerId, utf);
+    std::lock_guard<std::mutex> lock(misfits::gNetworkEventMutex);
+    if (misfits::gNetworkEvents.size() >= 256) {
+        misfits::gNetworkEvents.pop_front();
+    }
+    misfits::gNetworkEvents.push_back(std::move(event));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_rebelcitizens_vr_BackendBridge_nativeOnPlayerLeft(
+    JNIEnv* env,
+    jclass,
+    jstring playerId
+) {
+    if (!env || !playerId) return;
+    const jsize length = env->GetStringUTFLength(playerId);
+    if (length <= 0 || length > 64) return;
+    const char* utf = env->GetStringUTFChars(playerId, nullptr);
+    if (!utf) return;
+    misfits::NetworkEvent event;
+    event.kind = misfits::NetworkEventKind::PlayerLeft;
+    event.playerId.assign(utf, static_cast<size_t>(length));
+    env->ReleaseStringUTFChars(playerId, utf);
+    std::lock_guard<std::mutex> lock(misfits::gNetworkEventMutex);
+    if (misfits::gNetworkEvents.size() >= 256) {
+        misfits::gNetworkEvents.pop_front();
+    }
+    misfits::gNetworkEvents.push_back(std::move(event));
+}
+
 extern "C" JNIEXPORT void JNICALL android_main(struct android_app* app) {
     misfits::QuestVrApp state{};
     state.app = app;
@@ -574,6 +1044,9 @@ extern "C" JNIEXPORT void JNICALL android_main(struct android_app* app) {
     misfits::initEglContext(state);
     state.renderer.initialize();
     state.battleEngine.initialize(internalDir);
+    const bool visualAssetsLoaded = misfits::loadPackagedVisualAssets(state);
+    state.battleEngine.setExternalVisualAssetsEnabled(visualAssetsLoaded);
+    misfits::initializeWeurBackend(state);
     misfits::initOpenXrRuntime(state);
 
     state.lastTimeSec = misfits::getMonotonicSeconds();
@@ -603,6 +1076,7 @@ extern "C" JNIEXPORT void JNICALL android_main(struct android_app* app) {
         }
     }
 
+    misfits::shutdownWeurBackend(state);
     state.renderer.shutdown();
 }
 #endif // defined(__ANDROID__)
