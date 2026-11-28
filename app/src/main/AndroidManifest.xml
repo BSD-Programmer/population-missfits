@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    android:versionCode="104"
-    android:versionName="1.0.4"
+    android:versionCode="105"
+    android:versionName="1.0.5"
     android:installLocation="auto">
 
     <!-- Network permissions for LAN/UDP Custom Room Hosting & Discovery -->
@@ -48,12 +48,13 @@
             android:name="android.app.NativeActivity"
             android:label="Rebel Citizens"
             android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation|uiMode|density"
-            android:excludeFromRecents="false"
+            android:excludeFromRecents="true"
             android:launchMode="singleTask"
+            android:resizeableActivity="false"
             android:screenOrientation="landscape"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
             android:exported="true"
-            tools:ignore="DiscouragedApi,RedundantLabel">
+            tools:ignore="DiscouragedApi,NonResizeableActivity,RedundantLabel">
 
             <meta-data
                 android:name="android.app.lib_name"

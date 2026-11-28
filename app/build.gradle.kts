@@ -8,11 +8,11 @@ android {
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.rebelcitizens.vr"
+        applicationId = "com.populationmisfits.vr"
         minSdk = 29
-        targetSdk = 34
-        versionCode = 104
-        versionName = "1.0.4"
+        targetSdk = 32
+        versionCode = 105
+        versionName = "1.0.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -30,9 +30,13 @@ android {
     lint {
         checkReleaseBuilds = true
         abortOnError = true
-        // Quest releases are intentionally arm64-only, and OkHttp 4.12 is the
-        // newest line compatible with this API 34 / AGP 8.3 toolchain.
-        disable += setOf("ChromeOsAbiSupport", "GradleDependency")
+        // Quest releases are intentionally arm64-only. Target SDK 32 matches
+        // Meta's immersive-app baseline and the existing Meta App package.
+        disable += setOf(
+            "ChromeOsAbiSupport",
+            "ExpiredTargetSdkVersion",
+            "GradleDependency",
+        )
     }
 
     buildFeatures {
@@ -63,7 +67,9 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = true
+            // Keep native libraries uncompressed so zipalign can page-align
+            // them for direct loading on Quest.
+            useLegacyPackaging = false
         }
     }
 

@@ -32,7 +32,7 @@ size_t countAssetType(const CustomMap& map, MapAssetType type) {
 } // namespace
 
 int main() {
-    std::cout << "=== Rebel Citizens v1.0.4 Host Verification Suite ===\n";
+    std::cout << "=== Rebel Citizens v1.0.5 Host Verification Suite ===\n";
 
     // 1. Verify Base Male & Base Female Hexagonal Low-Poly Blue Models + Layered Graphical Skins
     ArticulatedPose pose;
@@ -336,6 +336,6 @@ int main() {
 
     std::cout << "[PASS] Battle Engine (VCS Climbing, VCS Gliding, 5 Weapons, Standardized Hitboxes, AI Bots, v2 Roadmap HUD) verified ("
               << worldMesh.triangleCount() << " world tris, " << hudMesh.triangleCount() << " HUD tris).\n";
-    std::cout << "=== ALL REBEL CITIZENS v1.0.4 VERIFICATION TESTS PASSED ===\n";
+    std::cout << "=== ALL REBEL CITIZENS v1.0.5 VERIFICATION TESTS PASSED ===\n";
     return 0;
 }

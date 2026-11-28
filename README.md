@@ -1,9 +1,9 @@
-# Rebel Citizens v1.0.4
+# Rebel Citizens v1.0.5
 
 Rebel Citizens is a native `arm64-v8a` OpenXR 1.1 / OpenGL ES 3.2 arena
 combat game for Meta Quest 2, Quest Pro, Quest 3, and Quest 3S.
 
-## v1.0.4 highlights
+## v1.0.5 highlights
 
 - A realistic multi-story cyberpunk street district with solid buildings,
   climbable fire escapes, skybridges, rooftop services, neon storefronts,

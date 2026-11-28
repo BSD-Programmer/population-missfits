@@ -25,7 +25,7 @@ public final class BackendBridge {
             "https://rebel-citizens-weur.rebelcitizens.workers.dev";
     private static final String WEBSOCKET_URL =
             "wss://rebel-citizens-weur.rebelcitizens.workers.dev"
-                    + "/rooms/city-center-v104/websocket";
+                    + "/rooms/city-center-v105/websocket";
     private static final String TAG = "RebelCitizensBackend";
     private static final int MAX_MESSAGE_BYTES = 16 * 1024;
     private static final ScheduledExecutorService RECONNECT_EXECUTOR =
