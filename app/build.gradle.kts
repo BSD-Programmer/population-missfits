@@ -2,16 +2,13 @@ plugins {
     id("com.android.application")
 }
 
-val releaseApplicationId = providers.gradleProperty("rcApplicationId")
-    .orElse("com.rebelcitizens.vr")
-
 android {
     namespace = "com.rebelcitizens.vr"
     compileSdk = 34
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = releaseApplicationId.get()
+        applicationId = "com.rebelcitizens.vr"
         minSdk = 29
         targetSdk = 32
         versionCode = 105
@@ -34,7 +31,7 @@ android {
         checkReleaseBuilds = true
         abortOnError = true
         // Quest releases are intentionally arm64-only. Target SDK 32 matches
-        // the Meta immersive-app baseline used by both package variants.
+        // the Meta immersive-app baseline used by Rebel Citizens.
         disable += setOf(
             "ChromeOsAbiSupport",
             "ExpiredTargetSdkVersion",
@@ -70,9 +67,9 @@ android {
 
     packaging {
         jniLibs {
-            // Keep native libraries uncompressed so zipalign can page-align
-            // them for direct loading on Quest.
-            useLegacyPackaging = false
+            // Match the accepted Quest pipeline: package native libraries
+            // compressed and extract them during installation.
+            useLegacyPackaging = true
         }
     }
 

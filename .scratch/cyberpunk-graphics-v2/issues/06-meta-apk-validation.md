@@ -3,35 +3,37 @@
 Type: task
 Status: resolved
 
-Diagnose the rejected v1.0.4 APK against commit `65ba863` and Meta's current
-immersive-app packaging rules. Produce v1.0.5 with the existing Meta App
+Diagnose the rejected v1.0.4 and v1.0.5 APKs against commit `97b825d` and Meta's
+Quest packaging rules. Produce v1.0.5 with the existing Rebel Citizens Meta App
 package ID, compliant manifest flags, deterministic signing identity checks,
-uncompressed page-aligned native libraries, and automated post-signing
-validation.
+legacy-compatible native packaging, and automated post-signing validation.
 
 ## Acceptance criteria
 
-- Primary APK reports package `com.rebelcitizens.vr`; compatibility APK reports
-  `com.populationmisfits.vr`. Both report version code `105`, version name
+- APK reports package `com.rebelcitizens.vr`, version code `105`, version name
   `1.0.5`, minimum SDK 29, and target SDK 32.
 - Release manifest has required head-tracking, VR category, supported-device,
   activity export, recents, resize, hand-tracking, and native-loading settings.
-- Native libraries are stored uncompressed and pass 16 KiB zip page alignment.
+- Native libraries use the accepted pipeline's compressed legacy packaging and
+  are extracted during installation without excessive local-header padding.
 - Build fails if the release keystore is absent or the certificate fingerprint
   differs from the expected persistent signing identity.
-- Exact v1.0.0 certificate continuity is reported honestly.
+- Both legacy `aapt` and `aapt2` parse the final APK; ZIP64, data descriptors,
+  unsafe paths, split archives, and malformed local headers are rejected.
 
 ## Comments
 
 ## Answer
 
-The Rebel Citizens Meta App created during v1.0.1–v1.0.3 uses package
-`com.rebelcitizens.vr`, so that remains the primary release identity. The older
-v1.0.0 Population Misfits app used `com.populationmisfits.vr` and an ephemeral
-key that was not preserved in Git.
+The Project Store copy was complete and uncorrupted: `file`, `unzip`, `aapt`,
+`aapt2`, `zipinfo`, and `apksigner` all parsed it after `sync`. The rejected
+v1.0.5 APK instead used Android 15's 16 KiB alignment mode, producing up to
+13,620 bytes of local-header padding. The accepted Quest pipeline used Android
+12L-compatible 4 KiB alignment. v1.0.4 used 4 KiB alignment but targeted SDK 34
+and lacked required Meta activity flags.
 
-Built and verified both v1.0.5 package variants at 105 / 1.0.5, min SDK 29 and
-target SDK 32. Both final manifests, v1/v2/v3 signatures, uncompressed native
-libraries, and 16 KiB page alignment pass automated checks. The build defaults
-to Rebel Citizens, allows only the two known package IDs, and refuses to replace
-a missing or unexpected release key.
+Built `rebel-citizens-v1-0-5.apk` exclusively as `com.rebelcitizens.vr`,
+105 / 1.0.5, min SDK 29 and target SDK 32. The final manifest, v1/v2/v3
+signatures, compressed native libraries, standard non-ZIP64 directory, and both
+Android asset parsers pass automated checks. Population Misfits artifacts and
+build paths were removed.

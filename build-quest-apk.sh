@@ -5,18 +5,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/26.3.11579264}"
 GRADLE_BIN="${GRADLE_BIN:-/opt/gradle/gradle-8.7/bin/gradle}"
-ZIPALIGN_BIN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
+ZIPALIGN_BIN="$ANDROID_HOME/build-tools/34.0.0/zipalign"
 APKSIGNER_BIN="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+AAPT_BIN="$ANDROID_HOME/build-tools/34.0.0/aapt"
 AAPT2_BIN="$ANDROID_HOME/build-tools/34.0.0/aapt2"
-APPLICATION_ID="${RC_APPLICATION_ID:-com.rebelcitizens.vr}"
-
-case "$APPLICATION_ID" in
-    com.rebelcitizens.vr|com.populationmisfits.vr) ;;
-    *)
-        echo "Unsupported release application ID: $APPLICATION_ID" >&2
-        exit 1
-        ;;
-esac
+APPLICATION_ID="com.rebelcitizens.vr"
 
 cd "$SCRIPT_DIR"
 
@@ -28,14 +21,13 @@ cmake --build build-host
 
 echo "[2/5] Linting and building arm64-v8a Android OpenXR Release APK..."
 "$GRADLE_BIN" \
-    -PrcApplicationId="$APPLICATION_ID" \
     :app:lintRelease \
     assembleRelease \
     --no-daemon
 
 UNSIGNED_APK="$SCRIPT_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
-ALIGNED_APK="/tmp/rebel-citizens-v105-${APPLICATION_ID//./-}-aligned.apk"
-SIGNED_APK="${1:-$SCRIPT_DIR/build/rebel-citizens-v1.apk}"
+ALIGNED_APK="/tmp/rebel-citizens-v1-0-5-aligned.apk"
+SIGNED_APK="${1:-$SCRIPT_DIR/build/rebel-citizens-v1-0-5.apk}"
 PROJECT_STORE="/cursor/stores/bc-0427ec80-c89d-45d4-812d-444fc1e94740"
 KEYSTORE="${RC_KEYSTORE:-$PROJECT_STORE/internal/rebel-citizens-release.keystore}"
 KEYSTORE_PASSWORD_FILE="${RC_KEYSTORE_PASSWORD_FILE:-$PROJECT_STORE/internal/rebel-citizens-release-keystore-password.txt}"
@@ -59,9 +51,9 @@ fi
     exit 1
 }
 
-echo "[3/5] Running zipalign (4-byte and 16 KiB native page alignment)..."
+echo "[3/5] Running standard Quest 4-byte zip alignment..."
 rm -f "$ALIGNED_APK" "$SIGNED_APK"
-"$ZIPALIGN_BIN" -f -P 16 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+"$ZIPALIGN_BIN" -f -v 4 "$UNSIGNED_APK" "$ALIGNED_APK"
 
 echo "[4/5] Signing APK (v1 + v2 + v3 schemes) and verifying..."
 "$APKSIGNER_BIN" sign \
@@ -69,14 +61,14 @@ echo "[4/5] Signing APK (v1 + v2 + v3 schemes) and verifying..."
     --ks-key-alias "$KEY_ALIAS" \
     --ks-pass env:RC_KEYSTORE_PASSWORD \
     --key-pass env:RC_KEYSTORE_PASSWORD \
-    --min-sdk-version 29 \
+    --min-sdk-version 21 \
     --v1-signing-enabled true \
     --v2-signing-enabled true \
     --v3-signing-enabled true \
     --out "$SIGNED_APK" \
     "$ALIGNED_APK"
 
-"$ZIPALIGN_BIN" -c -P 16 -v 4 "$SIGNED_APK"
+"$ZIPALIGN_BIN" -c -v 4 "$SIGNED_APK"
 SIGNATURE_REPORT="$("$APKSIGNER_BIN" verify \
     --min-sdk-version 21 \
     --verbose \
@@ -91,24 +83,86 @@ ACTUAL_CERT_SHA256="$(printf '%s\n' "$SIGNATURE_REPORT" |
     exit 1
 }
 
-BADGING="$("$AAPT2_BIN" dump badging "$SIGNED_APK")"
-printf '%s\n' "$BADGING"
-printf '%s\n' "$BADGING" | grep -Fq \
-    "package: name='$APPLICATION_ID' versionCode='105' versionName='1.0.5'"
-printf '%s\n' "$BADGING" | grep -Fq "sdkVersion:'29'"
-printf '%s\n' "$BADGING" | grep -Fq "targetSdkVersion:'32'"
-printf '%s\n' "$BADGING" | grep -Fq "native-code: 'arm64-v8a'"
+AAPT_BADGING="$("$AAPT_BIN" dump badging "$SIGNED_APK")"
+AAPT2_BADGING="$("$AAPT2_BIN" dump badging "$SIGNED_APK")"
+AAPT2_XMLTREE="$("$AAPT2_BIN" dump xmltree --file AndroidManifest.xml "$SIGNED_APK")"
+printf '%s\n' "$AAPT2_BADGING"
+for BADGING in "$AAPT_BADGING" "$AAPT2_BADGING"; do
+    printf '%s\n' "$BADGING" | grep -Fq \
+        "package: name='$APPLICATION_ID' versionCode='105' versionName='1.0.5'"
+    printf '%s\n' "$BADGING" | grep -Fq "sdkVersion:'29'"
+    printf '%s\n' "$BADGING" | grep -Fq "targetSdkVersion:'32'"
+    printf '%s\n' "$BADGING" | grep -Fq "native-code: 'arm64-v8a'"
+done
+printf '%s\n' "$AAPT2_XMLTREE" |
+    grep -Fq "android:extractNativeLibs(0x010104ea)=true"
+"$AAPT_BIN" dump xmltree "$SIGNED_APK" AndroidManifest.xml >/dev/null
+"$AAPT_BIN" list -v "$SIGNED_APK" >/dev/null
+unzip -t "$SIGNED_APK" >/dev/null
 
-if unzip -lv "$SIGNED_APK" |
-    awk '$8 ~ /^lib\/arm64-v8a\/.*\.so$/ && $2 != "Stored" { bad = 1 }
-         END { exit bad ? 0 : 1 }'; then
-    echo "Native libraries must be stored uncompressed for direct loading." >&2
-    exit 1
-fi
+python3 - "$SIGNED_APK" <<'PY'
+import struct
+import sys
+import zipfile
+from pathlib import Path, PurePosixPath
+
+apk = Path(sys.argv[1])
+raw = apk.read_bytes()
+eocd_offset = raw.rfind(b"PK\x05\x06", max(0, len(raw) - 65_557))
+if eocd_offset < 0:
+    raise SystemExit("APK has no standard ZIP end-of-central-directory record")
+
+(
+    _signature,
+    disk_number,
+    central_directory_disk,
+    disk_entries,
+    total_entries,
+    central_directory_size,
+    central_directory_offset,
+    comment_length,
+) = struct.unpack_from("<4s4H2LH", raw, eocd_offset)
+if eocd_offset + 22 + comment_length != len(raw):
+    raise SystemExit("APK has trailing or truncated ZIP data")
+if raw[max(0, eocd_offset - 20):eocd_offset - 16] == b"PK\x06\x07":
+    raise SystemExit("ZIP64 APKs are not accepted by the Quest release pipeline")
+if (
+    disk_number != 0
+    or central_directory_disk != 0
+    or disk_entries != total_entries
+    or disk_entries == 0xFFFF
+    or central_directory_size == 0xFFFFFFFF
+    or central_directory_offset == 0xFFFFFFFF
+):
+    raise SystemExit("APK uses unsupported split or ZIP64 directory metadata")
+
+with apk.open("rb") as source, zipfile.ZipFile(apk) as archive:
+    for entry in archive.infolist():
+        path = PurePosixPath(entry.filename)
+        if path.is_absolute() or ".." in path.parts:
+            raise SystemExit(f"Unsafe APK entry path: {entry.filename}")
+        if entry.flag_bits & 0x08:
+            raise SystemExit(f"APK entry uses a data descriptor: {entry.filename}")
+
+        source.seek(entry.header_offset)
+        local_header = source.read(30)
+        if len(local_header) != 30 or local_header[:4] != b"PK\x03\x04":
+            raise SystemExit(f"Invalid local ZIP header: {entry.filename}")
+        name_length, extra_length = struct.unpack_from("<HH", local_header, 26)
+        if extra_length > 4096:
+            raise SystemExit(
+                f"Excessive local-header padding ({extra_length} bytes): "
+                f"{entry.filename}"
+            )
+        data_offset = entry.header_offset + 30 + name_length + extra_length
+        if entry.filename.startswith("lib/arm64-v8a/") and entry.filename.endswith(".so"):
+            if entry.compress_type != zipfile.ZIP_DEFLATED:
+                raise SystemExit(f"Native library is not compressed: {entry.filename}")
+PY
 
 echo "[5/5] Archiving full native debug symbols..."
 SYMBOL_DIR="$SCRIPT_DIR/app/build/outputs/native-debug-symbols/release"
-SYMBOL_ARCHIVE="$SCRIPT_DIR/build/rebel-citizens-v1-symbols.zip"
+SYMBOL_ARCHIVE="$SCRIPT_DIR/build/rebel-citizens-v1-0-5-symbols.zip"
 rm -f "$SYMBOL_ARCHIVE"
 if [ -d "$SYMBOL_DIR" ]; then
     if [ -f "$SYMBOL_DIR/native-debug-symbols.zip" ]; then
