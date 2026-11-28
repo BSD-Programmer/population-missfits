@@ -91,11 +91,20 @@ for BADGING in "$AAPT_BADGING" "$AAPT2_BADGING"; do
     printf '%s\n' "$BADGING" | grep -Fq \
         "package: name='$APPLICATION_ID' versionCode='105' versionName='1.0.5'"
     printf '%s\n' "$BADGING" | grep -Fq "sdkVersion:'29'"
-    printf '%s\n' "$BADGING" | grep -Fq "targetSdkVersion:'32'"
+    printf '%s\n' "$BADGING" | grep -Fq "targetSdkVersion:'34'"
     printf '%s\n' "$BADGING" | grep -Fq "native-code: 'arm64-v8a'"
+    printf '%s\n' "$BADGING" | grep -Fq \
+        "uses-feature-not-required: name='android.hardware.faketouch'"
+    printf '%s\n' "$BADGING" | grep -Fq \
+        "uses-feature-not-required: name='android.hardware.touchscreen'"
 done
 printf '%s\n' "$AAPT2_XMLTREE" |
     grep -Fq "android:extractNativeLibs(0x010104ea)=true"
+if printf '%s\n' "$AAPT2_XMLTREE" |
+    grep -Fq "android:debuggable(0x0101000f)=true"; then
+    echo "Release APK must not be debuggable." >&2
+    exit 1
+fi
 "$AAPT_BIN" dump xmltree "$SIGNED_APK" AndroidManifest.xml >/dev/null
 "$AAPT_BIN" list -v "$SIGNED_APK" >/dev/null
 unzip -t "$SIGNED_APK" >/dev/null

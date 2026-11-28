@@ -10,7 +10,7 @@ android {
     defaultConfig {
         applicationId = "com.rebelcitizens.vr"
         minSdk = 29
-        targetSdk = 32
+        targetSdk = 34
         versionCode = 105
         versionName = "1.0.5"
 
@@ -30,11 +30,10 @@ android {
     lint {
         checkReleaseBuilds = true
         abortOnError = true
-        // Quest releases are intentionally arm64-only. Target SDK 32 matches
-        // the Meta immersive-app baseline used by Rebel Citizens.
+        // Quest releases are intentionally arm64-only. Meta requires target
+        // SDK 34 for apps created on or after March 1, 2026.
         disable += setOf(
             "ChromeOsAbiSupport",
-            "ExpiredTargetSdkVersion",
             "GradleDependency",
         )
     }

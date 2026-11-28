@@ -1,7 +1,7 @@
 # Repair Meta Horizon Store APK validation
 
 Type: task
-Status: resolved
+Status: claimed
 
 Diagnose the rejected v1.0.4 and v1.0.5 APKs against commit `97b825d` and Meta's
 Quest packaging rules. Produce v1.0.5 with the existing Rebel Citizens Meta App
@@ -11,13 +11,12 @@ legacy-compatible native packaging, and automated post-signing validation.
 ## Acceptance criteria
 
 - APK reports package `com.rebelcitizens.vr`, version code `105`, version name
-  `1.0.5`, minimum SDK 29, and target SDK 32.
+  `1.0.5`, minimum SDK 29, and target SDK 34.
 - Release manifest has required head-tracking, VR category, supported-device,
   activity export, recents, resize, hand-tracking, and native-loading settings.
 - Native libraries use the accepted pipeline's compressed legacy packaging and
   are extracted during installation without excessive local-header padding.
-- Build fails if the release keystore is absent or the certificate fingerprint
-  differs from the expected persistent signing identity.
+- APK is signed with the same certificate as the accepted v1.0.1–v1.0.3 build.
 - Both legacy `aapt` and `aapt2` parse the final APK; ZIP64, data descriptors,
   unsafe paths, split archives, and malformed local headers are rejected.
 
@@ -25,15 +24,19 @@ legacy-compatible native packaging, and automated post-signing validation.
 
 ## Answer
 
-The Project Store copy was complete and uncorrupted: `file`, `unzip`, `aapt`,
-`aapt2`, `zipinfo`, and `apksigner` all parsed it after `sync`. The rejected
-v1.0.5 APK instead used Android 15's 16 KiB alignment mode, producing up to
-13,620 bytes of local-header padding. The accepted Quest pipeline used Android
-12L-compatible 4 KiB alignment. v1.0.4 used 4 KiB alignment but targeted SDK 34
-and lacked required Meta activity flags.
+The Project Store copy is complete and uncorrupted: `file`, `unzip`, `aapt`,
+`aapt2`, `apkanalyzer`, `zipinfo`, and `apksigner` all parse it after `sync`.
+The 16 KiB padding hypothesis is disproven; removing it did not change Meta's
+error.
 
-Built `rebel-citizens-v1-0-5.apk` exclusively as `com.rebelcitizens.vr`,
-105 / 1.0.5, min SDK 29 and target SDK 32. The final manifest, v1/v2/v3
-signatures, compressed native libraries, standard non-ZIP64 directory, and both
-Android asset parsers pass automated checks. Population Misfits artifacts and
-build paths were removed.
+Meta's current manifest specification requires target SDK 34 for apps created
+on or after March 1, 2026, explicit release debuggability, required Quest
+metadata, and no unsupported required hardware. The source now targets 34,
+sets `debuggable=false`, and marks touchscreen/faketouch optional.
+
+The confirmed blocking cause is signing continuity. Meta requires every update
+to use the same certificate. The available RSA-4096 certificate became valid on
+November 26 after the reboot that lost v1.0.1–v1.0.3, so it cannot be that
+accepted build's signing identity. The original key is not in the Project or
+user stores; the project audit points to the user's Windows archive. A valid
+update requires that original keystore or a Meta signing-key reset.
