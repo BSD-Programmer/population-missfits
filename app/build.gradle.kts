@@ -2,13 +2,16 @@ plugins {
     id("com.android.application")
 }
 
+val releaseApplicationId = providers.gradleProperty("rcApplicationId")
+    .orElse("com.rebelcitizens.vr")
+
 android {
     namespace = "com.rebelcitizens.vr"
     compileSdk = 34
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.populationmisfits.vr"
+        applicationId = releaseApplicationId.get()
         minSdk = 29
         targetSdk = 32
         versionCode = 105
@@ -31,7 +34,7 @@ android {
         checkReleaseBuilds = true
         abortOnError = true
         // Quest releases are intentionally arm64-only. Target SDK 32 matches
-        // Meta's immersive-app baseline and the existing Meta App package.
+        // the Meta immersive-app baseline used by both package variants.
         disable += setOf(
             "ChromeOsAbiSupport",
             "ExpiredTargetSdkVersion",

@@ -8,6 +8,15 @@ GRADLE_BIN="${GRADLE_BIN:-/opt/gradle/gradle-8.7/bin/gradle}"
 ZIPALIGN_BIN="$ANDROID_HOME/build-tools/35.0.0/zipalign"
 APKSIGNER_BIN="$ANDROID_HOME/build-tools/34.0.0/apksigner"
 AAPT2_BIN="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+APPLICATION_ID="${RC_APPLICATION_ID:-com.rebelcitizens.vr}"
+
+case "$APPLICATION_ID" in
+    com.rebelcitizens.vr|com.populationmisfits.vr) ;;
+    *)
+        echo "Unsupported release application ID: $APPLICATION_ID" >&2
+        exit 1
+        ;;
+esac
 
 cd "$SCRIPT_DIR"
 
@@ -18,10 +27,14 @@ cmake --build build-host
 ./build-host/rebel_citizens_tests
 
 echo "[2/5] Linting and building arm64-v8a Android OpenXR Release APK..."
-"$GRADLE_BIN" :app:lintRelease assembleRelease --no-daemon
+"$GRADLE_BIN" \
+    -PrcApplicationId="$APPLICATION_ID" \
+    :app:lintRelease \
+    assembleRelease \
+    --no-daemon
 
 UNSIGNED_APK="$SCRIPT_DIR/app/build/outputs/apk/release/app-release-unsigned.apk"
-ALIGNED_APK="/tmp/rebel-citizens-v105-aligned.apk"
+ALIGNED_APK="/tmp/rebel-citizens-v105-${APPLICATION_ID//./-}-aligned.apk"
 SIGNED_APK="${1:-$SCRIPT_DIR/build/rebel-citizens-v1.apk}"
 PROJECT_STORE="/cursor/stores/bc-0427ec80-c89d-45d4-812d-444fc1e94740"
 KEYSTORE="${RC_KEYSTORE:-$PROJECT_STORE/internal/rebel-citizens-release.keystore}"
@@ -81,7 +94,7 @@ ACTUAL_CERT_SHA256="$(printf '%s\n' "$SIGNATURE_REPORT" |
 BADGING="$("$AAPT2_BIN" dump badging "$SIGNED_APK")"
 printf '%s\n' "$BADGING"
 printf '%s\n' "$BADGING" | grep -Fq \
-    "package: name='com.populationmisfits.vr' versionCode='105' versionName='1.0.5'"
+    "package: name='$APPLICATION_ID' versionCode='105' versionName='1.0.5'"
 printf '%s\n' "$BADGING" | grep -Fq "sdkVersion:'29'"
 printf '%s\n' "$BADGING" | grep -Fq "targetSdkVersion:'32'"
 printf '%s\n' "$BADGING" | grep -Fq "native-code: 'arm64-v8a'"

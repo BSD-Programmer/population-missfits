@@ -11,8 +11,9 @@ validation.
 
 ## Acceptance criteria
 
-- APK reports package `com.populationmisfits.vr`, version code `105`, version
-  name `1.0.5`, minimum SDK 29, and target SDK 32.
+- Primary APK reports package `com.rebelcitizens.vr`; compatibility APK reports
+  `com.populationmisfits.vr`. Both report version code `105`, version name
+  `1.0.5`, minimum SDK 29, and target SDK 32.
 - Release manifest has required head-tracking, VR category, supported-device,
   activity export, recents, resize, hand-tracking, and native-loading settings.
 - Native libraries are stored uncompressed and pass 16 KiB zip page alignment.
@@ -24,18 +25,13 @@ validation.
 
 ## Answer
 
-The rejected v1.0.4 changed both the package ID and release certificate from
-v1.0.0. Its source manifest also kept the activity in recents and omitted the
-non-resizable activity declaration. Target SDK 34 was within Meta's current
-immersive-app range and was not the hard rejection cause.
+The Rebel Citizens Meta App created during v1.0.1–v1.0.3 uses package
+`com.rebelcitizens.vr`, so that remains the primary release identity. The older
+v1.0.0 Population Misfits app used `com.populationmisfits.vr` and an ephemeral
+key that was not preserved in Git.
 
-Built v1.0.5 as `com.populationmisfits.vr`, 105 / 1.0.5, min SDK 29 and target
-SDK 32. The final manifest, v1/v2/v3 signatures, uncompressed native libraries,
-and 16 KiB page alignment all pass automated checks. The build now refuses to
-replace a missing or unexpected release key.
-
-The original v1.0.0 build script generated `/tmp/misfits-release.keystore`
-ephemerally and did not preserve it in Git. The available v1.0.4/v1.0.5
-certificate therefore does not match v1.0.0. Updating the existing Meta App
-still requires recovery of that original key, a Meta signing-key reset, or a
-new Meta App ID.
+Built and verified both v1.0.5 package variants at 105 / 1.0.5, min SDK 29 and
+target SDK 32. Both final manifests, v1/v2/v3 signatures, uncompressed native
+libraries, and 16 KiB page alignment pass automated checks. The build defaults
+to Rebel Citizens, allows only the two known package IDs, and refuses to replace
+a missing or unexpected release key.
