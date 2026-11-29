@@ -22,6 +22,8 @@ struct OperatorAsset {
     Color4 visorEmissive;
     uint32_t questTriangleBudget;
     float uniformScale;
+    // Mixamo exports may embed ±90° X on the armature; rotate to Y-up before scaling.
+    float bindCorrectionPitchDeg = 0.0f;
 };
 
 struct FirearmAsset {

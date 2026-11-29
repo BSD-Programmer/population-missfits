@@ -10,7 +10,8 @@ const std::vector<OperatorAsset>& AssetCatalog::operators() {
             "models/operator_female_michelle.glb",
             {0.25f, 0.75f, 1.0f, 1.0f},
             30000,
-            1.0f
+            1.0f,
+            0.0f
         },
         {
             OperatorRole::RebelVanguardOperator,
@@ -18,7 +19,8 @@ const std::vector<OperatorAsset>& AssetCatalog::operators() {
             "models/operator_tactical_soldier.glb",
             {0.0f, 1.0f, 1.0f, 1.0f},
             15000,
-            1.0f
+            0.01f,
+            90.0f
         },
         {
             OperatorRole::SyndicateEnforcerHeavy,
@@ -26,7 +28,8 @@ const std::vector<OperatorAsset>& AssetCatalog::operators() {
             "models/operator_cyber_xbot.glb",
             {1.0f, 0.05f, 0.85f, 1.0f},
             50000,
-            1.0f
+            1.0f,
+            0.0f
         },
         {
             OperatorRole::CyberSpecBreachUnit,
@@ -34,7 +37,8 @@ const std::vector<OperatorAsset>& AssetCatalog::operators() {
             "models/operator_cyber_xbot.glb",
             {1.0f, 0.42f, 0.04f, 1.0f},
             50000,
-            1.0f
+            1.0f,
+            0.0f
         }
     };
     return assets;

@@ -105,6 +105,7 @@ struct QuestVrApp {
     std::vector<GlbAsset> operatorAssets;
     std::vector<GlbAsset> firearmAssets;
     std::vector<VisualBounds> operatorBounds;
+    std::vector<Quat> operatorBindCorrections;
     std::vector<VisualBounds> firearmBounds;
 
     double lastTimeSec = 0.0;
@@ -134,21 +135,22 @@ static double getMonotonicSeconds() {
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 }
 
-static VisualBounds computeVisualBounds(const GlbAsset& asset) {
+static VisualBounds computeVisualBounds(const GlbAsset& asset, const Quat& bindCorrection) {
     VisualBounds bounds;
     for (const GlbMesh& mesh : asset.meshes) {
         for (const Vertex& vertex : mesh.geometry.vertices) {
+            const Vec3 corrected = bindCorrection.rotate(vertex.pos);
             if (!bounds.valid) {
-                bounds.min = vertex.pos;
-                bounds.max = vertex.pos;
+                bounds.min = corrected;
+                bounds.max = corrected;
                 bounds.valid = true;
             } else {
-                bounds.min.x = std::min(bounds.min.x, vertex.pos.x);
-                bounds.min.y = std::min(bounds.min.y, vertex.pos.y);
-                bounds.min.z = std::min(bounds.min.z, vertex.pos.z);
-                bounds.max.x = std::max(bounds.max.x, vertex.pos.x);
-                bounds.max.y = std::max(bounds.max.y, vertex.pos.y);
-                bounds.max.z = std::max(bounds.max.z, vertex.pos.z);
+                bounds.min.x = std::min(bounds.min.x, corrected.x);
+                bounds.min.y = std::min(bounds.min.y, corrected.y);
+                bounds.min.z = std::min(bounds.min.z, corrected.z);
+                bounds.max.x = std::max(bounds.max.x, corrected.x);
+                bounds.max.y = std::max(bounds.max.y, corrected.y);
+                bounds.max.z = std::max(bounds.max.z, corrected.z);
             }
         }
     }
@@ -170,7 +172,11 @@ static bool loadPackagedVisualAssets(QuestVrApp& state) {
                  catalogEntry.assetPath.c_str(), error.message.c_str());
             return false;
         }
-        state.operatorBounds.push_back(computeVisualBounds(asset));
+        const Quat bindCorrection = Quat::fromAxisAngle(
+            {1.0f, 0.0f, 0.0f},
+            catalogEntry.bindCorrectionPitchDeg * kDegToRad);
+        state.operatorBindCorrections.push_back(bindCorrection);
+        state.operatorBounds.push_back(computeVisualBounds(asset, bindCorrection));
         state.operatorAssets.push_back(std::move(asset));
     }
     for (const FirearmAsset& catalogEntry : AssetCatalog::firearms()) {
@@ -182,7 +188,7 @@ static bool loadPackagedVisualAssets(QuestVrApp& state) {
                  catalogEntry.assetPath.c_str(), error.message.c_str());
             return false;
         }
-        state.firearmBounds.push_back(computeVisualBounds(asset));
+        state.firearmBounds.push_back(computeVisualBounds(asset, Quat::identity()));
         state.firearmAssets.push_back(std::move(asset));
     }
     LOGI("Loaded %zu operator and %zu firearm GLB visual profiles",
@@ -412,13 +418,24 @@ static bool initOpenXrActions(QuestVrApp& state) {
         bind(state.grenadePinAction, "/user/hand/left/input/trigger/click")
     };
 
-    XrPath touchProfile = XR_NULL_PATH;
-    xrStringToPath(state.xrInstance, "/interaction_profiles/oculus/touch_controller", &touchProfile);
-    XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-    suggested.interactionProfile = touchProfile;
-    suggested.suggestedBindings = bindings.data();
-    suggested.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
-    xrSuggestInteractionProfileBindings(state.xrInstance, &suggested);
+    static const char* kInteractionProfiles[] = {
+        "/interaction_profiles/oculus/touch_controller",
+        "/interaction_profiles/meta/quest_touch_pro_controller",
+        "/interaction_profiles/meta/quest_touch_plus_controller",
+    };
+    for (const char* profilePath : kInteractionProfiles) {
+        XrPath touchProfile = XR_NULL_PATH;
+        xrStringToPath(state.xrInstance, profilePath, &touchProfile);
+        XrInteractionProfileSuggestedBinding suggested{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        suggested.interactionProfile = touchProfile;
+        suggested.suggestedBindings = bindings.data();
+        suggested.countSuggestedBindings = static_cast<uint32_t>(bindings.size());
+        const XrResult suggestResult =
+            xrSuggestInteractionProfileBindings(state.xrInstance, &suggested);
+        if (XR_FAILED(suggestResult)) {
+            LOGE("OpenXR suggest bindings failed for %s (%d)", profilePath, suggestResult);
+        }
+    }
 
     for (int i = 0; i < 2; ++i) {
         XrActionSpaceCreateInfo asciSpace{XR_TYPE_ACTION_SPACE_CREATE_INFO};
@@ -433,7 +450,11 @@ static bool initOpenXrActions(QuestVrApp& state) {
     XrSessionActionSetsAttachInfo attachInfo{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
     attachInfo.countActionSets = 1;
     attachInfo.actionSets = &state.actionSet;
-    xrAttachSessionActionSets(state.xrSession, &attachInfo);
+    const XrResult attachResult = xrAttachSessionActionSets(state.xrSession, &attachInfo);
+    if (XR_FAILED(attachResult)) {
+        LOGE("OpenXR attach session action sets failed (%d)", attachResult);
+        return false;
+    }
     return true;
 }
 
@@ -464,9 +485,9 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
     ici.next = &androidCreateInfo;
     std::strncpy(ici.applicationInfo.applicationName, "Rebel Citizens", XR_MAX_APPLICATION_NAME_SIZE);
-    ici.applicationInfo.applicationVersion = 107;
+    ici.applicationInfo.applicationVersion = 108;
     std::strncpy(ici.applicationInfo.engineName, "RebelCitizensEngine", XR_MAX_ENGINE_NAME_SIZE);
-    ici.applicationInfo.engineVersion = 107;
+    ici.applicationInfo.engineVersion = 108;
     ici.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
     ici.enabledExtensionCount = 2;
     ici.enabledExtensionNames = enabledExts;
@@ -584,6 +605,7 @@ static void pollOpenXrEventsAndActions(QuestVrApp& state, XrTime predictedDispla
     }
 
     if (!state.sessionRunning || predictedDisplayTime == 0) return;
+    if (state.xrSessionState != XR_SESSION_STATE_FOCUSED) return;
 
     XrActiveActionSet activeSet{state.actionSet, XR_NULL_PATH};
     XrActionsSyncInfo syncInfo{XR_TYPE_ACTIONS_SYNC_INFO};
@@ -737,15 +759,22 @@ static void renderPackagedVisualAssets(
         const size_t profile = (combatantIndex - 1) % state.operatorAssets.size();
         const VisualBounds& bounds = state.operatorBounds[profile];
         if (!bounds.valid) continue;
-        const float height = std::max(0.001f, bounds.max.y - bounds.min.y);
-        const float scale = 1.78f / height;
-        const Vec3 center{
+        const float heightRaw = std::max(0.001f, bounds.max.y - bounds.min.y);
+        constexpr float kTargetOperatorHeight = 1.78f;
+        const float assetUnitToMeters = operatorCatalog[profile].uniformScale;
+        const float scale =
+            assetUnitToMeters * (kTargetOperatorHeight / heightRaw);
+        const Vec3 feetPivot{
             (bounds.min.x + bounds.max.x) * 0.5f,
             bounds.min.y,
             (bounds.min.z + bounds.max.z) * 0.5f
         };
-        const Quat rotation = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, combatant.yawRad);
-        const Vec3 translation = combatant.footPosition - rotation.rotate(center * scale);
+        const Quat bindCorrection = profile < state.operatorBindCorrections.size()
+            ? state.operatorBindCorrections[profile]
+            : Quat::identity();
+        const Quat rotation =
+            Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, combatant.yawRad) * bindCorrection;
+        const Vec3 translation = combatant.footPosition - rotation.rotate(feetPivot * scale);
         const Mat4 model = Mat4::trs(translation, rotation, {scale, scale, scale});
         for (const GlbMesh& mesh : state.operatorAssets[profile].meshes) {
             state.renderer.renderMesh(
@@ -762,7 +791,7 @@ static void renderPackagedVisualAssets(
             visorCenter + Vec3{0.0f, -0.055f, 0.0f},
             visorCenter + Vec3{0.0f, 0.055f, 0.0f},
             0.115f, 0.035f, 0.105f, 0.032f,
-            {visor.r * 2.4f, visor.g * 2.4f, visor.b * 2.4f, 0.88f}, 7);
+            {visor.r * 1.35f, visor.g * 1.35f, visor.b * 1.35f, 0.88f}, 7);
         if (profile > 0) {
             for (int side : {-1, 1}) {
                 const Vec3 shoulder = combatant.footPosition +

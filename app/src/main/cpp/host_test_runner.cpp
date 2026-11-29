@@ -356,6 +356,31 @@ int main() {
 
     std::cout << "[PASS] Battle Engine (VCS Climbing, VCS Gliding, 5 Weapons, Standardized Hitboxes, AI Bots, v2 Roadmap HUD) verified ("
               << worldMesh.triangleCount() << " world tris, " << hudMesh.triangleCount() << " HUD tris).\n";
-    std::cout << "=== ALL REBEL CITIZENS v1.0.7 VERIFICATION TESTS PASSED ===\n";
+    GlbAsset soldierAsset;
+    GlbLoadError soldierError;
+    const std::string soldierPath =
+        std::string(RC_SOURCE_ROOT) + "/app/src/main/assets/models/operator_tactical_soldier.glb";
+    assert(GlbLoader::loadFromFile(soldierPath, soldierAsset, soldierError));
+    const Quat soldierStandFix = Quat::fromAxisAngle({1.0f, 0.0f, 0.0f}, 90.0f * kDegToRad);
+    Vec3 soldierMin{1.0e9f, 1.0e9f, 1.0e9f};
+    Vec3 soldierMax{-1.0e9f, -1.0e9f, -1.0e9f};
+    for (const GlbMesh& mesh : soldierAsset.meshes) {
+        for (const Vertex& vertex : mesh.geometry.vertices) {
+            const Vec3 corrected = soldierStandFix.rotate(vertex.pos);
+            soldierMin.x = std::min(soldierMin.x, corrected.x);
+            soldierMin.y = std::min(soldierMin.y, corrected.y);
+            soldierMin.z = std::min(soldierMin.z, corrected.z);
+            soldierMax.x = std::max(soldierMax.x, corrected.x);
+            soldierMax.y = std::max(soldierMax.y, corrected.y);
+            soldierMax.z = std::max(soldierMax.z, corrected.z);
+        }
+    }
+    const float soldierHeightRaw = soldierMax.y - soldierMin.y;
+    constexpr float kSoldierAssetUnitToMeters = 0.01f;
+    const float soldierHeightMeters = soldierHeightRaw * kSoldierAssetUnitToMeters;
+    assert(soldierHeightMeters > 1.2f);
+    assert(soldierHeightMeters < 2.3f);
+
+    std::cout << "=== ALL REBEL CITIZENS v1.0.8 VERIFICATION TESTS PASSED ===\n";
     return 0;
 }

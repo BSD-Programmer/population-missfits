@@ -237,7 +237,7 @@ vec3 acesFilmic(vec3 x) {
 }
 
 void main() {
-    vec3 hdr = texture(uHdrScene, vUv).rgb + texture(uBloom, vUv).rgb * 0.18;
+    vec3 hdr = texture(uHdrScene, vUv).rgb + texture(uBloom, vUv).rgb * 0.05;
     vec3 mapped = acesFilmic(hdr);
     outColor = vec4(pow(mapped, vec3(1.0 / 2.2)), 1.0);
 }

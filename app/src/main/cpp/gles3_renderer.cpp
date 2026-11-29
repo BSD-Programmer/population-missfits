@@ -281,12 +281,12 @@ void Gles3Renderer::renderMesh(
     glUniformMatrix4fv(uModelLoc_, 1, GL_FALSE, model.m);
     glUniformMatrix4fv(uLightViewProjLoc_, 1, GL_FALSE, lightViewProjection_.m);
     glUniform3f(glGetUniformLocation(shaderProgram_, "uSunDirection"), -0.38f, -0.82f, -0.42f);
-    glUniform3f(glGetUniformLocation(shaderProgram_, "uSunRadiance"), 4.4f, 4.0f, 3.6f);
+    glUniform3f(glGetUniformLocation(shaderProgram_, "uSunRadiance"), 2.8f, 2.6f, 2.4f);
     glUniform1i(glGetUniformLocation(shaderProgram_, "uUseMaterialTextures"), GL_FALSE);
     glUniform1f(glGetUniformLocation(shaderProgram_, "uClearcoat"), 0.22f);
     glUniform1f(glGetUniformLocation(shaderProgram_, "uClearcoatRoughness"), 0.08f);
     glUniform1f(glGetUniformLocation(shaderProgram_, "uContactAo"), 0.92f);
-    glUniform1f(glGetUniformLocation(shaderProgram_, "uWetSurface"), 0.16f);
+    glUniform1f(glGetUniformLocation(shaderProgram_, "uWetSurface"), 0.06f);
 
     const GLuint textures2d[] = {
         fallbackBaseColorTexture_,
