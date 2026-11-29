@@ -2,6 +2,7 @@
 #include "character_skin.h"
 #include "customs_map.h"
 #include "battle_gameplay.h"
+#include "cyberpunk_visual_preset.h"
 #include "asset_catalog.h"
 #include "gltf_loader.h"
 #include "gles3_renderer.h"
@@ -107,6 +108,14 @@ struct QuestVrApp {
     std::vector<VisualBounds> operatorBounds;
     std::vector<Quat> operatorBindCorrections;
     std::vector<VisualBounds> firearmBounds;
+    std::vector<GlbAsset> environmentAssets;
+    struct EnvPlacement {
+        size_t assetIndex = 0;
+        Vec3 position;
+        float yawRad = 0.0f;
+        float uniformScale = 1.0f;
+    };
+    std::vector<EnvPlacement> environmentPlacements;
 
     double lastTimeSec = 0.0;
     float elapsedSec = 0.0f;
@@ -191,8 +200,31 @@ static bool loadPackagedVisualAssets(QuestVrApp& state) {
         state.firearmBounds.push_back(computeVisualBounds(asset, Quat::identity()));
         state.firearmAssets.push_back(std::move(asset));
     }
-    LOGI("Loaded %zu operator and %zu firearm GLB visual profiles",
-         state.operatorAssets.size(), state.firearmAssets.size());
+    static const char* kEnvPaths[] = {
+        "models/env_concrete_road_barrier.glb",
+        "models/env_modular_industrial_pipes.glb",
+    };
+    for (const char* envPath : kEnvPaths) {
+        GlbAsset asset;
+        GlbLoadError error;
+        if (!GlbLoader::loadFromAndroidAsset(manager, envPath, asset, error)) {
+            LOGE("Environment asset %s failed: %s", envPath, error.message.c_str());
+            continue;
+        }
+        state.environmentAssets.push_back(std::move(asset));
+    }
+    if (state.environmentAssets.size() >= 2) {
+        state.environmentPlacements = {
+            {0, {-14.0f, 0.0f, 6.0f}, 0.35f, 0.012f},
+            {0, {12.0f, 0.0f, -8.0f}, -0.2f, 0.012f},
+            {0, {-6.0f, 0.0f, -16.0f}, 1.1f, 0.012f},
+            {1, {18.0f, 0.0f, 4.0f}, 0.9f, 0.45f},
+            {1, {-18.0f, 0.0f, -6.0f}, 2.4f, 0.45f},
+        };
+    }
+
+    LOGI("Loaded %zu operator, %zu firearm, %zu environment GLB profiles",
+         state.operatorAssets.size(), state.firearmAssets.size(), state.environmentAssets.size());
     return true;
 }
 
@@ -485,9 +517,9 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
     ici.next = &androidCreateInfo;
     std::strncpy(ici.applicationInfo.applicationName, "Rebel Citizens", XR_MAX_APPLICATION_NAME_SIZE);
-    ici.applicationInfo.applicationVersion = 109;
+    ici.applicationInfo.applicationVersion = 110;
     std::strncpy(ici.applicationInfo.engineName, "RebelCitizensEngine", XR_MAX_ENGINE_NAME_SIZE);
-    ici.applicationInfo.engineVersion = 109;
+    ici.applicationInfo.engineVersion = 110;
     ici.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
     ici.enabledExtensionCount = 2;
     ici.enabledExtensionNames = enabledExts;
@@ -750,10 +782,23 @@ static void renderPackagedVisualAssets(
     const Mat4& viewProjection,
     const Vec3& cameraPosition
 ) {
+    for (const QuestVrApp::EnvPlacement& placement : state.environmentPlacements) {
+        if (placement.assetIndex >= state.environmentAssets.size()) continue;
+        const GlbAsset& envAsset = state.environmentAssets[placement.assetIndex];
+        const Quat rotation = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, placement.yawRad);
+        const Mat4 model = Mat4::trs(placement.position, rotation,
+                                     {placement.uniformScale, placement.uniformScale, placement.uniformScale});
+        for (const GlbMesh& mesh : envAsset.meshes) {
+            state.renderer.renderMesh(
+                mesh.geometry, viewProjection, cameraPosition, state.elapsedSec, model);
+        }
+    }
+
     const std::vector<CombatantState>& combatants = state.battleEngine.getCombatants();
     const std::vector<OperatorAsset>& operatorCatalog = AssetCatalog::operators();
     for (size_t combatantIndex = 1; combatantIndex < combatants.size(); ++combatantIndex) {
         const CombatantState& combatant = combatants[combatantIndex];
+        if (combatant.isBot) continue;
         // P0: never draw skinned GLB for corpses — bind/TPose reads as flat (see shot-death findings).
         if (!combatant.alive || state.operatorAssets.empty()) continue;
         const size_t profile = (combatantIndex - 1) % state.operatorAssets.size();
@@ -912,8 +957,8 @@ static void renderOpenXrStereoFrame(QuestVrApp& state, float dt) {
             Mat4 viewProj = projMat * viewMat;
 
             Color4 skyCol = state.battleEngine.getEditorState().editorActive
-                ? Color4{0.06f, 0.14f, 0.24f, 1.0f}
-                : Color4{0.05f, 0.09f, 0.18f, 1.0f};
+                ? CyberpunkVisualPreset::editorSkyClear()
+                : CyberpunkVisualPreset::combatSkyClear();
 
             state.renderer.beginEyeFrame(sb.width, sb.height, sb.images[imgIdx].image, skyCol);
             state.renderer.renderMesh(worldMesh, viewProj, eyeWorldPos, state.elapsedSec);
@@ -970,7 +1015,7 @@ static void renderFallbackSimulatorFrame(QuestVrApp& state, float dt) {
     Mat4 vp = projMat * viewMat;
 
     state.renderer.renderShadowMap(worldMesh, player.footPosition);
-    state.renderer.beginEyeFrame(w, h, 0, {0.05f, 0.09f, 0.18f, 1.0f});
+    state.renderer.beginEyeFrame(w, h, 0, CyberpunkVisualPreset::combatSkyClear());
     state.renderer.renderMesh(worldMesh, vp, camPos, state.elapsedSec);
     renderPackagedVisualAssets(state, vp, camPos);
     state.renderer.renderMesh(hudMesh, vp, camPos, state.elapsedSec);

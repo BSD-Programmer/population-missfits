@@ -1,4 +1,5 @@
 #include "gles3_renderer.h"
+#include "cyberpunk_visual_preset.h"
 #include "pbr_pipeline.h"
 #include <GLES3/gl3.h>
 #include <algorithm>
@@ -67,6 +68,34 @@ GLuint makeSolidTexture(const unsigned char rgba[4]) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    return texture;
+}
+
+GLuint makeCyberpunkNightCubemap(int size = 32) {
+    static const unsigned char faceColors[6][4] = {
+        {96, 28, 72, 255},
+        {24, 58, 118, 255},
+        {10, 14, 38, 255},
+        {52, 44, 64, 255},
+        {30, 92, 118, 255},
+        {118, 36, 82, 255},
+    };
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+    std::vector<unsigned char> face(static_cast<size_t>(size * size * 4));
+    for (int faceIndex = 0; faceIndex < 6; ++faceIndex) {
+        for (size_t pixel = 0; pixel < face.size(); pixel += 4) {
+            std::memcpy(face.data() + pixel, faceColors[faceIndex], 4);
+        }
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + faceIndex, 0, GL_RGBA8,
+                     size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, face.data());
+    }
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
     return texture;
 }
 
@@ -141,13 +170,14 @@ bool Gles3Renderer::initialize() {
     const unsigned char normal[4] = {128, 128, 255, 255};
     const unsigned char orm[4] = {255, 148, 38, 255};
     const unsigned char black[4] = {0, 0, 0, 255};
-    const unsigned char sky[4] = {82, 105, 148, 255};
-    fallbackBaseColorTexture_ = makeSolidTexture(white);
+    const unsigned char asphalt[4] = {18, 20, 28, 255};
+    const unsigned char gunmetalOrm[4] = {210, 120, 220, 255};
+    fallbackBaseColorTexture_ = makeSolidTexture(asphalt);
     fallbackNormalTexture_ = makeSolidTexture(normal);
-    fallbackOrmTexture_ = makeSolidTexture(orm);
+    fallbackOrmTexture_ = makeSolidTexture(gunmetalOrm);
     fallbackEmissiveTexture_ = makeSolidTexture(black);
-    irradianceCubemap_ = makeSolidCubemap(sky, 4);
-    prefilteredCubemap_ = makeSolidCubemap(sky, 8);
+    irradianceCubemap_ = makeCyberpunkNightCubemap(32);
+    prefilteredCubemap_ = makeCyberpunkNightCubemap(32);
     const unsigned char brdf[4] = {180, 45, 0, 255};
     brdfLutTexture_ = makeSolidTexture(brdf);
 
@@ -280,8 +310,13 @@ void Gles3Renderer::renderMesh(
     glUniform3f(uCameraPosLoc_, cameraWorldPos.x, cameraWorldPos.y, cameraWorldPos.z);
     glUniformMatrix4fv(uModelLoc_, 1, GL_FALSE, model.m);
     glUniformMatrix4fv(uLightViewProjLoc_, 1, GL_FALSE, lightViewProjection_.m);
-    glUniform3f(glGetUniformLocation(shaderProgram_, "uSunDirection"), -0.38f, -0.82f, -0.42f);
-    glUniform3f(glGetUniformLocation(shaderProgram_, "uSunRadiance"), 2.8f, 2.6f, 2.4f);
+    Vec3 sunDirection{};
+    Vec3 sunRadiance{};
+    CyberpunkVisualPreset::neonTwilightSun(sunDirection, sunRadiance);
+    glUniform3f(glGetUniformLocation(shaderProgram_, "uSunDirection"),
+                sunDirection.x, sunDirection.y, sunDirection.z);
+    glUniform3f(glGetUniformLocation(shaderProgram_, "uSunRadiance"),
+                sunRadiance.x, sunRadiance.y, sunRadiance.z);
     glUniform1i(glGetUniformLocation(shaderProgram_, "uUseMaterialTextures"), GL_FALSE);
     glUniform1f(glGetUniformLocation(shaderProgram_, "uClearcoat"), 0.22f);
     glUniform1f(glGetUniformLocation(shaderProgram_, "uClearcoatRoughness"), 0.08f);

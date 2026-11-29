@@ -186,6 +186,8 @@ struct CombatantState {
     // Bot AI state
     uint32_t aiTargetWaypoint = 0;
     float aiDecisionTimer = 0.0f;
+    float shootPoseSec = 0.0f;
+    float locomotionSpeed = 0.0f;
 };
 
 enum class ActiveMenuTab : uint8_t {

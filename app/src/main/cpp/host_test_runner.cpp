@@ -382,6 +382,34 @@ int main() {
     assert(soldierHeightMeters > 1.2f);
     assert(soldierHeightMeters < 2.3f);
 
+    BattleEngine botGroundTest;
+    botGroundTest.initialize(std::string{RC_SOURCE_ROOT} + "/app/src/main/cpp");
+    botGroundTest.setExternalVisualAssetsEnabled(true);
+    botGroundTest.startMatch(botGroundTest.getCustoms().getHostedRoom().rules);
+    for (int step = 0; step < 120; ++step) {
+        VRControllerInput aiTick{};
+        botGroundTest.tick(0.05f, aiTick);
+    }
+    const auto& bots = botGroundTest.getCombatants();
+    bool anyBotGrounded = false;
+    for (size_t bi = 1; bi < bots.size(); ++bi) {
+        if (!bots[bi].isBot || !bots[bi].alive) continue;
+        assert(bots[bi].onGround);
+        assert(bots[bi].footPosition.y < 2.5f);
+        anyBotGrounded = true;
+    }
+    assert(anyBotGrounded);
+    std::cout << "[PASS] Bot grounded floor nav (no airborne volley loop).\n";
+
+    GlbAsset xbotSample;
+    GlbLoadError xbotError;
+    assert(GlbLoader::loadFromFile(
+        std::string{RC_SOURCE_ROOT} + "/app/src/main/assets/models/operator_cyber_xbot.glb",
+        xbotSample,
+        xbotError));
+    assert(xbotSample.animationCount >= 3);
+    assert(xbotSample.skinCount >= 1);
+
     assert(BattleControlsPanel::controlLineCount() >= 20);
     MeshData controlsHud;
     BattleControlsPanel::appendPauseMenuPanel(
@@ -394,6 +422,6 @@ int main() {
     std::cout << "[PASS] Quest Touch controls panel (" << BattleControlsPanel::controlLineCount()
               << " lines, " << controlsHud.triangleCount() << " HUD tris).\n";
 
-    std::cout << "=== ALL REBEL CITIZENS v1.0.9 VERIFICATION TESTS PASSED ===\n";
+    std::cout << "=== ALL REBEL CITIZENS v1.0.10 VERIFICATION TESTS PASSED ===\n";
     return 0;
 }

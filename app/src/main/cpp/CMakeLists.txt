@@ -11,6 +11,7 @@ set(CORE_SOURCES
     battle_gameplay.cpp
     battle_controls_panel.cpp
     hud_bitmap_font.cpp
+    cyberpunk_visual_preset.cpp
     gltf_loader.cpp
     map_builder.cpp
     pbr_pipeline.cpp

@@ -1189,45 +1189,34 @@ void BattleEngine::tickBotsAI(float dt) {
 
             Vec3 moveDir = {toEnemy.x, 0.0f, toEnemy.z};
             float flatDist = moveDir.length();
-            if (flatDist > 7.5f) {
-                moveDir = moveDir / flatDist;
+            bot.velocity = {0.0f, 0.0f, 0.0f};
+            bot.isGliding = false;
+            if (flatDist > 4.5f && flatDist < 22.0f) {
+                moveDir = moveDir / std::max(flatDist, 0.001f);
                 const float movementScale = movementScaleAt(bot.footPosition);
-                const Vec3 desired = bot.footPosition + moveDir * (4.2f * movementScale * dt);
+                const float speed = 3.8f * movementScale;
+                const Vec3 desired = bot.footPosition + moveDir * (speed * dt);
                 bot.footPosition = resolveHorizontalCollisions(
                     bot.footPosition, desired, kPlayerCollisionRadius);
-                bot.walkPhase += dt * 7.0f;
-            }
-
-            // Bots periodically climb/jump onto spires and glide down
-            if (bot.aiDecisionTimer <= 0.0f) {
-                bot.aiDecisionTimer = 2.2f + static_cast<float>(i % 3) * 0.6f;
-                if (bot.onGround && (i % 2 == 0)) {
-                    bot.velocity.y = 8.5f;
-                    bot.onGround = false;
-                }
-            }
-
-            if (!bot.onGround) {
-                bot.isGliding = (bot.velocity.y < 0.0f && bot.footPosition.y > 2.5f);
-                float sink = bot.isGliding ? 3.5f : 13.0f;
-                bot.velocity.y -= sink * dt;
-                bot.footPosition.y += bot.velocity.y * dt;
+                bot.walkPhase += dt * 8.5f;
+                bot.locomotionSpeed = speed;
+            } else {
+                bot.locomotionSpeed = 0.0f;
             }
 
             bool hitPad = false;
-            float groundY = sampleGroundAndPlatformHeight(bot.footPosition, bot.footPosition.y, hitPad);
-            if (hitPad) {
-                bot.velocity.y = 14.0f;
-                bot.onGround = false;
-            } else if (bot.footPosition.y <= groundY) {
-                bot.footPosition.y = groundY;
-                bot.velocity.y = 0.0f;
-                bot.onGround = true;
-                bot.isGliding = false;
-            }
+            const float groundY =
+                sampleGroundAndPlatformHeight(bot.footPosition, bot.footPosition.y + 0.2f, hitPad);
+            bot.footPosition.y = groundY;
+            bot.velocity.y = 0.0f;
+            bot.onGround = true;
+            bot.footPosition.x = std::clamp(bot.footPosition.x, -28.0f, 28.0f);
+            bot.footPosition.z = std::clamp(bot.footPosition.z, -28.0f, 28.0f);
 
-            // Bot shoots when in range
-            if (flatDist < 32.0f && bot.fireCooldownSec <= 0.0f) {
+            bot.shootPoseSec = std::max(0.0f, bot.shootPoseSec - dt);
+
+            // Bot shoots when grounded and in range
+            if (flatDist < 32.0f && bot.fireCooldownSec <= 0.0f && bot.onGround) {
                 Vec3 botMuzzle = bot.footPosition + Vec3{0.0f, 1.35f, 0.0f};
                 Vec3 targetChest = enemy.footPosition + Vec3{0.0f, 1.25f, 0.0f};
                 Vec3 aim = (targetChest - botMuzzle).normalized();
@@ -1237,6 +1226,7 @@ void BattleEngine::tickBotsAI(float dt) {
                                                  (pseudoRand01(seed) - 0.5f) * 0.09f, 0.0f);
                 fireWeapon(bot, botMuzzle, jitter.rotate(aim));
                 bot.fireCooldownSec = std::max(bot.fireCooldownSec, 0.45f);
+                bot.shootPoseSec = 0.35f;
             }
         }
     }
@@ -1337,14 +1327,14 @@ void BattleEngine::buildFrameGeometry(
     outWorldMesh.clear();
     outHudMesh.clear();
 
-    // 1. Hexagonal Arena Floor Grid (-30m to +30m)
-    Color4 floorCol{0.09f, 0.13f, 0.20f, 1.0f};
+    // 1. Hexagonal Arena Floor Grid (-30m to +30m) — wet asphalt tone
+    Color4 floorCol{0.04f, 0.05f, 0.08f, 1.0f};
     CharacterSystem::appendHexPrism(outWorldMesh, {0.0f, -0.4f, 0.0f}, {0.0f, 0.0f, 0.0f},
                                     32.0f, 32.0f, 32.0f, 32.0f, floorCol, 2);
 
     // Subtle hexagonal floor ring markers
     for (int r = 8; r <= 24; r += 8) {
-        Color4 ringCol{0.12f, 0.26f, 0.45f, 1.0f};
+        Color4 ringCol{0.08f, 0.42f, 0.62f, 1.0f};
         CharacterSystem::appendHexPrism(outWorldMesh, {0.0f, -0.02f, 0.0f}, {0.0f, 0.02f, 0.0f},
                                         static_cast<float>(r), static_cast<float>(r),
                                         static_cast<float>(r), static_cast<float>(r), ringCol, 1);
@@ -1392,7 +1382,12 @@ void BattleEngine::buildFrameGeometry(
             appendCombatantCorpseGhostMesh(c, i, outWorldMesh);
             continue;
         }
-        if (externalVisualAssetsEnabled_) {
+        const bool drawProceduralAlive =
+            !externalVisualAssetsEnabled_ || (c.isBot && i > 0);
+        if (externalVisualAssetsEnabled_ && i == 0) {
+            continue;
+        }
+        if (!drawProceduralAlive) {
             continue;
         }
 
@@ -1408,8 +1403,13 @@ void BattleEngine::buildFrameGeometry(
             pose.rightHandWorld = worldRightHand;
         } else {
             Quat botYawQ = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, c.yawRad);
-            Vec3 lLocal = c.isGliding ? Vec3{-0.62f, 1.38f, 0.0f} : Vec3{-0.24f, 1.22f, -0.32f};
-            Vec3 rLocal = c.isGliding ? Vec3{ 0.62f, 1.38f, 0.0f} : Vec3{ 0.24f, 1.25f, -0.38f};
+            const float stride = std::sin(c.walkPhase) * 0.08f;
+            Vec3 lLocal = {-0.24f + stride, 1.22f, -0.32f};
+            Vec3 rLocal = {0.24f - stride, 1.22f, -0.38f};
+            if (c.shootPoseSec > 0.0f) {
+                rLocal = {0.22f, 1.28f, -0.62f};
+                lLocal = {-0.18f, 1.15f, -0.42f};
+            }
             pose.leftHandWorld  = c.footPosition + botYawQ.rotate(lLocal);
             pose.rightHandWorld = c.footPosition + botYawQ.rotate(rLocal);
         }
