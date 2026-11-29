@@ -51,26 +51,26 @@ fi
     exit 1
 }
 
-echo "[3/5] Running standard Quest 4-byte zip alignment..."
+echo "[3/5] Page-aligning unsigned APK (zipalign -p 4; must precede apksigner v2/v3)..."
 rm -f "$ALIGNED_APK" "$SIGNED_APK"
-"$ZIPALIGN_BIN" -f -v 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+"$ZIPALIGN_BIN" -f -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
 
-echo "[4/5] Signing APK (v1 + v2 + v3 schemes) and verifying..."
+echo "[4/5] Signing APK (apksigner v2 + v3 only; no v1 JAR signatures) and verifying..."
 "$APKSIGNER_BIN" sign \
     --ks "$KEYSTORE" \
     --ks-key-alias "$KEY_ALIAS" \
     --ks-pass env:RC_KEYSTORE_PASSWORD \
     --key-pass env:RC_KEYSTORE_PASSWORD \
-    --min-sdk-version 21 \
-    --v1-signing-enabled true \
+    --min-sdk-version 29 \
+    --v1-signing-enabled false \
     --v2-signing-enabled true \
     --v3-signing-enabled true \
     --out "$SIGNED_APK" \
     "$ALIGNED_APK"
 
-"$ZIPALIGN_BIN" -c -v 4 "$SIGNED_APK"
+"$ZIPALIGN_BIN" -c -p 4 "$SIGNED_APK"
 SIGNATURE_REPORT="$("$APKSIGNER_BIN" verify \
-    --min-sdk-version 21 \
+    --min-sdk-version 29 \
     --verbose \
     --print-certs \
     "$SIGNED_APK")"
@@ -193,3 +193,15 @@ else
 fi
 echo "Built and verified APK at: $SIGNED_APK"
 echo "Native debug symbols: $SYMBOL_ARCHIVE"
+echo "Release certificate SHA-256: $ACTUAL_CERT_SHA256"
+sha256sum "$SIGNED_APK" | awk '{ print "APK SHA-256:", $1 }'
+
+STORE_RELEASE_APK="$PROJECT_STORE/docs/rebel-citizens-v1-0-5.apk"
+STORE_SYMBOLS="$PROJECT_STORE/docs/rebel-citizens-v1-0-5-symbols.zip"
+if [ "${RC_PUBLISH_TO_PROJECT_STORE:-1}" = 1 ]; then
+    cp -f "$SIGNED_APK" "$STORE_RELEASE_APK"
+    cp -f "$SYMBOL_ARCHIVE" "$STORE_SYMBOLS"
+    echo "Published to Project Store:"
+    echo "  $STORE_RELEASE_APK"
+    echo "  $STORE_SYMBOLS"
+fi
