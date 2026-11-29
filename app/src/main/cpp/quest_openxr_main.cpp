@@ -463,9 +463,9 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
     ici.next = &androidCreateInfo;
     std::strncpy(ici.applicationInfo.applicationName, "Rebel Citizens", XR_MAX_APPLICATION_NAME_SIZE);
-    ici.applicationInfo.applicationVersion = 105;
+    ici.applicationInfo.applicationVersion = 106;
     std::strncpy(ici.applicationInfo.engineName, "RebelCitizensEngine", XR_MAX_ENGINE_NAME_SIZE);
-    ici.applicationInfo.engineVersion = 105;
+    ici.applicationInfo.engineVersion = 106;
     ici.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
     ici.enabledExtensionCount = 2;
     ici.enabledExtensionNames = enabledExts;
@@ -559,6 +559,9 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
     return true;
 }
 
+// Quest input path (v1.0.6 review, unchanged): xrAttachSessionActionSets on session ready;
+// each frame xrSyncActions on gameplay action set, then xrLocateSpace + xrGetActionState* per
+// hand subaction path; Touch profile bindings in initOpenXrActions; focus-aware via manifest.
 static void pollOpenXrEventsAndActions(QuestVrApp& state, XrTime predictedDisplayTime) {
     XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
     while (xrPollEvent(state.xrInstance, &ev) == XR_SUCCESS) {
@@ -728,6 +731,7 @@ static void renderPackagedVisualAssets(
     const std::vector<OperatorAsset>& operatorCatalog = AssetCatalog::operators();
     for (size_t combatantIndex = 1; combatantIndex < combatants.size(); ++combatantIndex) {
         const CombatantState& combatant = combatants[combatantIndex];
+        // P0: never draw skinned GLB for corpses — bind/TPose reads as flat (see shot-death findings).
         if (!combatant.alive || state.operatorAssets.empty()) continue;
         const size_t profile = (combatantIndex - 1) % state.operatorAssets.size();
         const VisualBounds& bounds = state.operatorBounds[profile];

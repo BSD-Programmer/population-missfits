@@ -334,8 +334,23 @@ int main() {
     assert(worldMesh.triangleCount() > 3000);
     assert(hudMesh.triangleCount() > 20);
 
+    // v1.0.6 P0 death fix: corpses use upright procedural ghost even when GLB operators render path is on.
+    const size_t corpseWorldTris = worldMesh.triangleCount();
+    engine.setExternalVisualAssetsEnabled(true);
+    assert(engine.getCombatants().size() > 1);
+    auto& allCombatants = const_cast<std::vector<CombatantState>&>(engine.getCombatants());
+    CombatantState& botCorpse = allCombatants[1];
+    botCorpse.alive = false;
+    botCorpse.health = 0.0f;
+    MeshData glbWorldMesh, glbHudMesh;
+    engine.buildFrameGeometry(input, glbWorldMesh, glbHudMesh);
+    assert(glbWorldMesh.triangleCount() > corpseWorldTris / 4);
+    engine.setExternalVisualAssetsEnabled(false);
+    botCorpse.alive = true;
+    botCorpse.health = 100.0f;
+
     std::cout << "[PASS] Battle Engine (VCS Climbing, VCS Gliding, 5 Weapons, Standardized Hitboxes, AI Bots, v2 Roadmap HUD) verified ("
               << worldMesh.triangleCount() << " world tris, " << hudMesh.triangleCount() << " HUD tris).\n";
-    std::cout << "=== ALL REBEL CITIZENS v1.0.5 VERIFICATION TESTS PASSED ===\n";
+    std::cout << "=== ALL REBEL CITIZENS v1.0.6 VERIFICATION TESTS PASSED ===\n";
     return 0;
 }

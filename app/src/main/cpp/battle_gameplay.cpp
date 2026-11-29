@@ -9,6 +9,34 @@ namespace misfits {
 
 namespace {
 
+// Upright translucent procedural corpse used when packaged GLBs are enabled. Operator
+// bind poses (especially soldier / Michelle TPose) read as flat on the ground; GLB draws
+// for corpses are skipped in renderPackagedVisualAssets until authored death clips ship.
+static void appendCombatantCorpseGhostMesh(
+    const CombatantState& combatant,
+    size_t combatantIndex,
+    MeshData& outWorldMesh
+) {
+    CharacterAppearance ghostApp = combatant.appearance;
+    ghostApp.skinLayer = SkinLayerId::None_DefaultBlue;
+    ArticulatedPose ghostPose;
+    ghostPose.rootPos = combatant.footPosition;
+    ghostPose.bodyYawRad = combatant.yawRad;
+    ghostPose.leftHandWorld = combatant.footPosition + Vec3{-0.3f, 1.1f, -0.2f};
+    ghostPose.rightHandWorld = combatant.footPosition + Vec3{0.3f, 1.1f, -0.2f};
+    MeshData ghostMesh =
+        CharacterSystem::buildCharacterMesh(ghostApp, ghostPose, combatantIndex == 0);
+    for (auto& vertex : ghostMesh.vertices) {
+        vertex.color = {0.25f, 0.88f, 1.0f, 0.55f};
+    }
+    const uint32_t base = static_cast<uint32_t>(outWorldMesh.vertices.size());
+    outWorldMesh.vertices.insert(
+        outWorldMesh.vertices.end(), ghostMesh.vertices.begin(), ghostMesh.vertices.end());
+    for (uint32_t index : ghostMesh.indices) {
+        outWorldMesh.indices.push_back(base + index);
+    }
+}
+
 const WeaponSpec kWeapons[5] = {
     {
         WeaponClass::AssaultRifle_HX4,
@@ -1333,26 +1361,15 @@ void BattleEngine::buildFrameGeometry(
                                         {0.2f, 1.0f, 0.6f, 1.0f}, 7, false);
     }
 
-    // 4. Render Local Player Body (First-person IK arms & torso, head hidden) + All AI Bots / Peers
-    if (!externalVisualAssetsEnabled_) {
+    // 4. Corpses always use upright procedural ghost (P0 death fix). Alive packaged operators
+    // render via renderPackagedVisualAssets; alive procedural bodies only without GLBs.
     for (size_t i = 0; i < combatants_.size(); ++i) {
         const CombatantState& c = combatants_[i];
         if (!c.alive) {
-            // Downed / Respawning Ghost state: translucent cyan-blue low-poly hexagonal crystalline figure
-            CharacterAppearance ghostApp = c.appearance;
-            ghostApp.skinLayer = SkinLayerId::None_DefaultBlue;
-            ArticulatedPose ghostPose;
-            ghostPose.rootPos = c.footPosition;
-            ghostPose.bodyYawRad = c.yawRad;
-            ghostPose.leftHandWorld  = c.footPosition + Vec3{-0.3f, 1.1f, -0.2f};
-            ghostPose.rightHandWorld = c.footPosition + Vec3{ 0.3f, 1.1f, -0.2f};
-            MeshData gm = CharacterSystem::buildCharacterMesh(ghostApp, ghostPose, i == 0);
-            for (auto& v : gm.vertices) {
-                v.color = {0.25f, 0.88f, 1.0f, 0.55f};
-            }
-            uint32_t base = static_cast<uint32_t>(outWorldMesh.vertices.size());
-            outWorldMesh.vertices.insert(outWorldMesh.vertices.end(), gm.vertices.begin(), gm.vertices.end());
-            for (uint32_t idx : gm.indices) outWorldMesh.indices.push_back(base + idx);
+            appendCombatantCorpseGhostMesh(c, i, outWorldMesh);
+            continue;
+        }
+        if (externalVisualAssetsEnabled_) {
             continue;
         }
 
@@ -1378,7 +1395,6 @@ void BattleEngine::buildFrameGeometry(
         uint32_t base = static_cast<uint32_t>(outWorldMesh.vertices.size());
         outWorldMesh.vertices.insert(outWorldMesh.vertices.end(), charMesh.vertices.begin(), charMesh.vertices.end());
         for (uint32_t idx : charMesh.indices) outWorldMesh.indices.push_back(base + idx);
-    }
     }
 
     // 5. Render Equipped 3D Hexagonal Weapon in Right Hand
