@@ -25,6 +25,7 @@
 #include <ctime>
 #include <cstring>
 #include <deque>
+#include <cctype>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -463,9 +464,9 @@ static bool initOpenXrRuntime(QuestVrApp& state) {
     XrInstanceCreateInfo ici{XR_TYPE_INSTANCE_CREATE_INFO};
     ici.next = &androidCreateInfo;
     std::strncpy(ici.applicationInfo.applicationName, "Rebel Citizens", XR_MAX_APPLICATION_NAME_SIZE);
-    ici.applicationInfo.applicationVersion = 106;
+    ici.applicationInfo.applicationVersion = 107;
     std::strncpy(ici.applicationInfo.engineName, "RebelCitizensEngine", XR_MAX_ENGINE_NAME_SIZE);
-    ici.applicationInfo.engineVersion = 106;
+    ici.applicationInfo.engineVersion = 107;
     ici.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
     ici.enabledExtensionCount = 2;
     ici.enabledExtensionNames = enabledExts;
@@ -979,6 +980,35 @@ static void handleAppCmd(android_app* app, int32_t cmd) {
     }
 }
 
+static bool isValidNetworkPlayerId(const std::string& playerId) {
+    if (playerId.empty() || playerId.size() > 64) return false;
+    for (unsigned char byte : playerId) {
+        if (!std::isalnum(byte) && byte != '_' && byte != '-') return false;
+    }
+    return true;
+}
+
+static bool sanitizeNetworkScalars(
+    float& x,
+    float& y,
+    float& z,
+    float& yaw,
+    float& health,
+    int& weapon
+) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+        !std::isfinite(yaw) || !std::isfinite(health)) {
+        return false;
+    }
+    constexpr float kArenaExtent = 128.0f;
+    x = std::clamp(x, -kArenaExtent, kArenaExtent);
+    y = std::clamp(y, -32.0f, 96.0f);
+    z = std::clamp(z, -kArenaExtent, kArenaExtent);
+    health = std::clamp(health, 0.0f, 1000.0f);
+    weapon = std::clamp(weapon, 0, 4);
+    return true;
+}
+
 } // namespace misfits
 
 extern "C" JNIEXPORT void JNICALL
@@ -998,14 +1028,19 @@ Java_com_rebelcitizens_vr_BackendBridge_nativeOnPlayerState(
     if (length <= 0 || length > 64) return;
     const char* utf = env->GetStringUTFChars(playerId, nullptr);
     if (!utf) return;
+    if (!misfits::sanitizeNetworkScalars(x, y, z, yaw, health, weapon)) {
+        env->ReleaseStringUTFChars(playerId, utf);
+        return;
+    }
     misfits::NetworkEvent event;
     event.kind = misfits::NetworkEventKind::PlayerState;
     event.playerId.assign(utf, static_cast<size_t>(length));
+    env->ReleaseStringUTFChars(playerId, utf);
+    if (!misfits::isValidNetworkPlayerId(event.playerId)) return;
     event.footPosition = {x, y, z};
     event.yawRad = yaw;
     event.health = health;
     event.weapon = weapon;
-    env->ReleaseStringUTFChars(playerId, utf);
     std::lock_guard<std::mutex> lock(misfits::gNetworkEventMutex);
     if (misfits::gNetworkEvents.size() >= 256) {
         misfits::gNetworkEvents.pop_front();
@@ -1028,6 +1063,7 @@ Java_com_rebelcitizens_vr_BackendBridge_nativeOnPlayerLeft(
     event.kind = misfits::NetworkEventKind::PlayerLeft;
     event.playerId.assign(utf, static_cast<size_t>(length));
     env->ReleaseStringUTFChars(playerId, utf);
+    if (!misfits::isValidNetworkPlayerId(event.playerId)) return;
     std::lock_guard<std::mutex> lock(misfits::gNetworkEventMutex);
     if (misfits::gNetworkEvents.size() >= 256) {
         misfits::gNetworkEvents.pop_front();

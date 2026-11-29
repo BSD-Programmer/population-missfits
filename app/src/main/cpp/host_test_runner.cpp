@@ -248,6 +248,11 @@ int main() {
     engine.upsertRemoteCombatant(
         0x8000104u, "WEUR Remote Operator", {3.0f, 0.0f, 4.0f},
         0.75f, 82.0f, WeaponClass::SubmachineGun_V9);
+    const size_t rosterBeforeBadNetwork = engine.getCombatants().size();
+    engine.upsertRemoteCombatant(
+        0x8000199u, "Bad WEUR", {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f},
+        0.0f, 50.0f, WeaponClass::Pistol_Sidearm);
+    assert(engine.getCombatants().size() == rosterBeforeBadNetwork);
     assert(engine.getCombatants().size() == localRosterSize + 1);
     assert(engine.getCombatants().back().displayName == "WEUR Remote Operator");
     assert(nearlyEqual(engine.getCombatants().back().health, 82.0f));
@@ -351,6 +356,6 @@ int main() {
 
     std::cout << "[PASS] Battle Engine (VCS Climbing, VCS Gliding, 5 Weapons, Standardized Hitboxes, AI Bots, v2 Roadmap HUD) verified ("
               << worldMesh.triangleCount() << " world tris, " << hudMesh.triangleCount() << " HUD tris).\n";
-    std::cout << "=== ALL REBEL CITIZENS v1.0.6 VERIFICATION TESTS PASSED ===\n";
+    std::cout << "=== ALL REBEL CITIZENS v1.0.7 VERIFICATION TESTS PASSED ===\n";
     return 0;
 }

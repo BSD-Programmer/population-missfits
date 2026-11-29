@@ -515,6 +515,11 @@ void BattleEngine::upsertRemoteCombatant(
     WeaponClass weapon
 ) {
     if (id == 0 || combatants_.empty() || id == combatants_.front().id) return;
+    if (!std::isfinite(footPosition.x) || !std::isfinite(footPosition.y) ||
+        !std::isfinite(footPosition.z) || !std::isfinite(yawRad) ||
+        !std::isfinite(health)) {
+        return;
+    }
     auto existing = std::find_if(
         combatants_.begin(),
         combatants_.end(),
@@ -802,7 +807,11 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
         tickPickupsAndSpawners(dt);
     }
 
-    customs_.tickLanNetwork(dt, combatants_[0].footPosition, combatants_[0].yawRad, combatants_[0].kills);
+    if (!combatants_.empty()) {
+        const CombatantState& localPlayer = combatants_[0];
+        customs_.tickLanNetwork(
+            dt, localPlayer.footPosition, localPlayer.yawRad, localPlayer.kills);
+    }
 
     prevBtnA_ = input.buttonAPressed;
     prevBtnB_ = input.buttonBPressed;

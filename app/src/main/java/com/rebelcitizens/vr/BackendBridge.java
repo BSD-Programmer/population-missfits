@@ -164,12 +164,27 @@ public final class BackendBridge {
         }, delaySeconds, TimeUnit.SECONDS);
     }
 
+    private static boolean isSafePlayerId(String candidate) {
+        if (candidate.length() > 64) return false;
+        for (int index = 0; index < candidate.length(); ++index) {
+            char value = candidate.charAt(index);
+            if (!Character.isLetterOrDigit(value) && value != '_' && value != '-') {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static void handleEvent(String payload) {
         try {
             JSONObject event = new JSONObject(payload);
             String type = event.optString("type", "");
             String remotePlayerId = event.optString("playerId", "");
             if (remotePlayerId.isEmpty() || remotePlayerId.equals(playerId)) return;
+            if (!isSafePlayerId(remotePlayerId)) {
+                Log.w(TAG, "Discarding WEUR event with unsafe player id");
+                return;
+            }
             if ("state".equals(type)) {
                 nativeOnPlayerState(
                         remotePlayerId,
