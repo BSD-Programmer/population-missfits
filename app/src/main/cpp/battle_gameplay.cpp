@@ -1,4 +1,5 @@
 #include "battle_gameplay.h"
+#include "battle_controls_panel.h"
 #include "map_builder.h"
 #include <cmath>
 #include <algorithm>
@@ -737,9 +738,21 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
 
     if (risingY) {
         // Cycle through: In-Game Battle -> Custom Map Editor -> Character Locker -> Custom Room Host -> Building v2 Roadmap
-        uint8_t nextTab = (static_cast<uint8_t>(activeMenuTab_) + 1) % 6;
+        uint8_t nextTab =
+            (static_cast<uint8_t>(activeMenuTab_) + 1) % static_cast<uint8_t>(kActiveMenuTabCount);
         activeMenuTab_ = static_cast<ActiveMenuTab>(nextTab);
         editorState_.editorActive = (activeMenuTab_ == ActiveMenuTab::CustomMapEditor);
+        if (activeMenuTab_ == ActiveMenuTab::PauseAndControls) {
+            controlsScrollOffset_ = 0.0f;
+        }
+    }
+
+    if (activeMenuTab_ == ActiveMenuTab::PauseAndControls) {
+        const float scrollMax = static_cast<float>(std::max(
+            0,
+            BattleControlsPanel::controlLineCount() - BattleControlsPanel::kVisibleLines));
+        controlsScrollOffset_ += input.leftThumbstick.y * dt * 9.0f;
+        controlsScrollOffset_ = std::clamp(controlsScrollOffset_, 0.0f, scrollMax);
     }
 
     if (activeMenuTab_ == ActiveMenuTab::CharacterLocker) {
@@ -771,7 +784,8 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
     }
 
     // Match timer & respawn loop
-    if (!matchFinished_ && !editorState_.editorActive) {
+    const bool pauseMenuActive = (activeMenuTab_ == ActiveMenuTab::PauseAndControls);
+    if (!matchFinished_ && !editorState_.editorActive && !pauseMenuActive) {
         matchTimeRemainingSec_ -= dt;
         if (matchTimeRemainingSec_ <= 0.0f) {
             matchTimeRemainingSec_ = 0.0f;
@@ -799,7 +813,7 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
         combatants_.end());
 
     tickLocalPlayerVCSAndMovement(dt, input);
-    if (!editorState_.editorActive) {
+    if (!editorState_.editorActive && !pauseMenuActive) {
         tickGrenadeInput(input);
         tickWeaponsAndShooting(dt, input);
         tickGrenades(dt);
@@ -1586,6 +1600,15 @@ void BattleEngine::buildFrameGeometry(
 
     // When Character Locker is open, render a full-body 3D turntable mannequin in front of the player
     // so they can inspect the Base Male / Base Female hexagonal blue geometry and layered graphical skins!
+    if (activeMenuTab_ == ActiveMenuTab::PauseAndControls) {
+        BattleControlsPanel::appendPauseMenuPanel(
+            outHudMesh,
+            hudCenter + headWorldQ.forward() * 0.35f,
+            hudRight,
+            hudUp,
+            controlsScrollOffset_);
+    }
+
     if (activeMenuTab_ == ActiveMenuTab::CharacterLocker) {
         ArticulatedPose previewPose;
         previewPose.rootPos = hudCenter - hudUp * 0.75f + headWorldQ.forward() * 0.45f;

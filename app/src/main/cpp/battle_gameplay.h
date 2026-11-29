@@ -194,7 +194,8 @@ enum class ActiveMenuTab : uint8_t {
     CustomMapEditor = 2,
     CommunityMapBrowser = 3,
     HostCustomRoom = 4,
-    RoadmapPreview_BuildingV2 = 5
+    RoadmapPreview_BuildingV2 = 5,
+    PauseAndControls = 6
 };
 
 class BattleEngine {
@@ -312,6 +313,9 @@ private:
     bool prevRightTrig_ = false;
     bool prevGrenadeCycle_ = false;
     bool prevGrenadePin_ = false;
+    float controlsScrollOffset_ = 0.0f;
+
+    static constexpr int kActiveMenuTabCount = 7;
     float snapTurnCooldown_ = 0.0f;
 
     void tickLocalPlayerVCSAndMovement(float dt, const VRControllerInput& input);

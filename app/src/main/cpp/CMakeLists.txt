@@ -9,6 +9,8 @@ set(CORE_SOURCES
     character_skin.cpp
     customs_map.cpp
     battle_gameplay.cpp
+    battle_controls_panel.cpp
+    hud_bitmap_font.cpp
     gltf_loader.cpp
     map_builder.cpp
     pbr_pipeline.cpp

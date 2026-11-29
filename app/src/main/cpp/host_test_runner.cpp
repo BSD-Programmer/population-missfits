@@ -6,6 +6,7 @@
 #include "gltf_loader.h"
 #include "map_builder.h"
 #include "pbr_pipeline.h"
+#include "battle_controls_panel.h"
 
 #include <iostream>
 #include <cassert>
@@ -381,6 +382,18 @@ int main() {
     assert(soldierHeightMeters > 1.2f);
     assert(soldierHeightMeters < 2.3f);
 
-    std::cout << "=== ALL REBEL CITIZENS v1.0.8 VERIFICATION TESTS PASSED ===\n";
+    assert(BattleControlsPanel::controlLineCount() >= 20);
+    MeshData controlsHud;
+    BattleControlsPanel::appendPauseMenuPanel(
+        controlsHud,
+        {0.0f, 1.6f, -0.8f},
+        {1.0f, 0.0f, 0.0f},
+        {0.0f, 1.0f, 0.0f},
+        0.0f);
+    assert(controlsHud.triangleCount() > 200);
+    std::cout << "[PASS] Quest Touch controls panel (" << BattleControlsPanel::controlLineCount()
+              << " lines, " << controlsHud.triangleCount() << " HUD tris).\n";
+
+    std::cout << "=== ALL REBEL CITIZENS v1.0.9 VERIFICATION TESTS PASSED ===\n";
     return 0;
 }
