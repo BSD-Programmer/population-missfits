@@ -1,11 +1,42 @@
 #include "battle_gameplay.h"
+#include "battle_controls_panel.h"
+#include "map_builder.h"
 #include <cmath>
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 
 namespace misfits {
 
 namespace {
+
+// Upright translucent procedural corpse used when packaged GLBs are enabled. Operator
+// bind poses (especially soldier / Michelle TPose) read as flat on the ground; GLB draws
+// for corpses are skipped in renderPackagedVisualAssets until authored death clips ship.
+static void appendCombatantCorpseGhostMesh(
+    const CombatantState& combatant,
+    size_t combatantIndex,
+    MeshData& outWorldMesh
+) {
+    CharacterAppearance ghostApp = combatant.appearance;
+    ghostApp.skinLayer = SkinLayerId::None_DefaultBlue;
+    ArticulatedPose ghostPose;
+    ghostPose.rootPos = combatant.footPosition;
+    ghostPose.bodyYawRad = combatant.yawRad;
+    ghostPose.leftHandWorld = combatant.footPosition + Vec3{-0.3f, 1.1f, -0.2f};
+    ghostPose.rightHandWorld = combatant.footPosition + Vec3{0.3f, 1.1f, -0.2f};
+    MeshData ghostMesh =
+        CharacterSystem::buildCharacterMesh(ghostApp, ghostPose, combatantIndex == 0);
+    for (auto& vertex : ghostMesh.vertices) {
+        vertex.color = {0.25f, 0.88f, 1.0f, 0.55f};
+    }
+    const uint32_t base = static_cast<uint32_t>(outWorldMesh.vertices.size());
+    outWorldMesh.vertices.insert(
+        outWorldMesh.vertices.end(), ghostMesh.vertices.begin(), ghostMesh.vertices.end());
+    for (uint32_t index : ghostMesh.indices) {
+        outWorldMesh.indices.push_back(base + index);
+    }
+}
 
 const WeaponSpec kWeapons[5] = {
     {
@@ -40,6 +71,39 @@ const WeaponSpec kWeapons[5] = {
     }
 };
 
+const GrenadeSpec kGrenades[5] = {
+    {
+        GrenadeType::Frag,
+        "Frag Grenade",
+        2.5f, 5.5f, 0.0f, 110.0f, 0.0f, 0.42f,
+        {3.2f, 0.75f, 0.12f, 1.0f}
+    },
+    {
+        GrenadeType::Zone,
+        "Zone Grenade",
+        0.0f, 6.0f, 8.0f, 0.0f, 18.0f, 0.18f,
+        {0.15f, 1.8f, 2.8f, 0.52f}
+    },
+    {
+        GrenadeType::Sticky,
+        "Sticky Grenade",
+        1.8f, 4.0f, 0.0f, 135.0f, 0.0f, 0.0f,
+        {3.2f, 0.08f, 1.9f, 1.0f}
+    },
+    {
+        GrenadeType::Smoke,
+        "Smoke Grenade",
+        0.0f, 6.5f, 10.0f, 0.0f, 0.0f, 0.12f,
+        {0.62f, 0.72f, 0.88f, 0.68f}
+    },
+    {
+        GrenadeType::Electrical,
+        "Electrical EMP Grenade",
+        0.0f, 5.0f, 4.5f, 60.0f, 15.0f, 0.18f,
+        {0.15f, 1.4f, 3.4f, 0.90f}
+    }
+};
+
 const char* kBotNames[11] = {
     "Misfit_Valkyrie01",
     "HexRunner_42",
@@ -61,10 +125,343 @@ float pseudoRand01(uint32_t& seed) {
 
 } // namespace
 
+void StandingCalibration::observeTrackingHeadHeight(float measuredHeadHeight, bool force) {
+    if (!std::isfinite(measuredHeadHeight) || measuredHeadHeight < 0.35f ||
+        measuredHeadHeight > 2.75f) {
+        return;
+    }
+    if (calibrated_ && !force) return;
+
+    floorOffset_ = measuredHeadHeight - kTargetStandingEyeHeight;
+    calibrated_ = true;
+}
+
+Vec3 StandingCalibration::toFloorRelative(const Vec3& trackingPosition) const {
+    Vec3 result = trackingPosition;
+    result.y -= floorOffset_;
+    return result;
+}
+
 BattleEngine::BattleEngine() = default;
 
 const char* BattleEngine::getTacticalBuildingRoadmapBadgeText() {
     return "TACTICAL WALL BUILDING: ROADMAP (v2) - NOT ACTIVE IN v1 ARENA";
+}
+
+const char* BattleEngine::getMultiplayerBackendUrl() {
+    return "https://rebel-citizens-weur.rebelcitizens.workers.dev";
+}
+
+AABB BattleEngine::makeCombatantHitbox(const Vec3& footPosition) {
+    return {
+        {
+            footPosition.x - kCombatantHitboxRadius,
+            footPosition.y + kCombatantHitboxBottomOffset,
+            footPosition.z - kCombatantHitboxRadius
+        },
+        {
+            footPosition.x + kCombatantHitboxRadius,
+            footPosition.y + kCombatantHitboxTopOffset,
+            footPosition.z + kCombatantHitboxRadius
+        }
+    };
+}
+
+bool BattleEngine::overlapsAnySolidObstacle2D(
+    const Vec3& position,
+    float radius,
+    float footY
+) const {
+    const float bodyTop = footY + kCombatantHitboxTopOffset;
+    for (const MapObject& object : customs_.getActiveMap().objects) {
+        if (!MapBuilder::isSolid(object.type)) continue;
+        const AABB bounds = object.computeWorldBounds();
+        if (bodyTop <= bounds.min.y + 0.05f || footY >= bounds.max.y - 0.05f) continue;
+        const float closestX = std::clamp(position.x, bounds.min.x, bounds.max.x);
+        const float closestZ = std::clamp(position.z, bounds.min.z, bounds.max.z);
+        const float dx = position.x - closestX;
+        const float dz = position.z - closestZ;
+        if (dx * dx + dz * dz < radius * radius) return true;
+    }
+    return false;
+}
+
+Vec3 BattleEngine::resolveHorizontalCollisions(
+    const Vec3& start,
+    const Vec3& desired,
+    float radius
+) const {
+    Vec3 result = start;
+    const Vec3 delta{desired.x - start.x, 0.0f, desired.z - start.z};
+    const float maxStep = std::max(0.04f, radius * 0.35f);
+    const int steps = std::max(1, static_cast<int>(std::ceil(delta.length() / maxStep)));
+    const Vec3 step = delta / static_cast<float>(steps);
+    for (int i = 0; i < steps; ++i) {
+        Vec3 xCandidate{result.x + step.x, result.y, result.z};
+        if (!overlapsAnySolidObstacle2D(xCandidate, radius, result.y)) {
+            result.x = xCandidate.x;
+        }
+        Vec3 zCandidate{result.x, result.y, result.z + step.z};
+        if (!overlapsAnySolidObstacle2D(zCandidate, radius, result.y)) {
+            result.z = zCandidate.z;
+        }
+    }
+    result.y = desired.y;
+    return result;
+}
+
+uint32_t BattleEngine::spawnGrenade(
+    GrenadeType type,
+    const Vec3& position,
+    const Vec3& velocity,
+    uint32_t ownerCombatantId
+) {
+    GrenadeState grenade;
+    grenade.id = nextGrenadeId_++;
+    grenade.ownerCombatantId = ownerCombatantId;
+    grenade.type = type;
+    grenade.position = position;
+    grenade.velocity = velocity;
+    const float configuredFuse = getGrenadeSpec(type).fuseSeconds;
+    grenade.remainingFuseSeconds =
+        (type == GrenadeType::Zone || type == GrenadeType::Smoke ||
+         type == GrenadeType::Electrical)
+        ? 30.0f
+        : configuredFuse;
+    grenades_.push_back(grenade);
+    return grenade.id;
+}
+
+void BattleEngine::cyclePlayerGrenade() {
+    selectedGrenadeType_ = static_cast<GrenadeType>(
+        (static_cast<uint8_t>(selectedGrenadeType_) + 1u) % 5u);
+}
+
+bool BattleEngine::isPositionObscuredBySmoke(const Vec3& position) const {
+    for (const GrenadeField& field : grenadeFields_) {
+        if (field.type == GrenadeType::Smoke && field.remainingSeconds > 0.0f &&
+            (position - field.center).lengthSq() <= field.radiusMeters * field.radiusMeters) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool BattleEngine::hasLineOfSightForAi(
+    const Vec3& observer,
+    const Vec3& target) const {
+    const Vec3 sightLine = target - observer;
+    const float sightLineLengthSq = sightLine.lengthSq();
+    for (const GrenadeField& field : grenadeFields_) {
+        if (field.type != GrenadeType::Smoke || field.remainingSeconds <= 0.0f) {
+            continue;
+        }
+
+        const float projection = sightLineLengthSq > 1.0e-6f
+            ? dot(field.center - observer, sightLine) / sightLineLengthSq
+            : 0.0f;
+        const float segmentT = std::clamp(projection, 0.0f, 1.0f);
+        const Vec3 closestPoint = observer + sightLine * segmentT;
+        if ((closestPoint - field.center).lengthSq() <=
+            field.radiusMeters * field.radiusMeters) {
+            return false;
+        }
+    }
+    return true;
+}
+
+float BattleEngine::movementScaleAt(const Vec3& position) const {
+    for (const GrenadeField& field : grenadeFields_) {
+        if (field.type == GrenadeType::Electrical && field.remainingSeconds > 0.0f &&
+            (position - field.center).lengthSq() <= field.radiusMeters * field.radiusMeters) {
+            return 0.60f;
+        }
+    }
+    return 1.0f;
+}
+
+void BattleEngine::applyExplosionDamage(
+    const Vec3& center,
+    float radius,
+    float maximumDamage,
+    uint32_t ownerCombatantId,
+    uint32_t preferredStuckTargetId
+) {
+    for (CombatantState& target : combatants_) {
+        if (!target.alive || target.id == ownerCombatantId) continue;
+        const float distance = (target.footPosition + Vec3{0.0f, 0.9f, 0.0f} - center).length();
+        float damage = computeRadialDamage(maximumDamage, radius, distance);
+        if (preferredStuckTargetId != 0 && target.id == preferredStuckTargetId) {
+            damage = maximumDamage;
+        }
+        if (damage <= 0.0f) continue;
+        const float shieldDamage = std::min(target.shield, damage);
+        target.shield -= shieldDamage;
+        target.health = std::max(0.0f, target.health - (damage - shieldDamage));
+        damagePopups_.push_back({
+            target.footPosition + Vec3{0.0f, 1.35f, 0.0f},
+            static_cast<int32_t>(std::round(damage)),
+            shieldDamage > 0.0f,
+            0.85f
+        });
+        if (target.health <= 0.0f) {
+            target.alive = false;
+            target.respawnTimerSec = 3.5f;
+        }
+    }
+}
+
+void BattleEngine::detonateGrenade(const GrenadeState& grenade) {
+    const GrenadeSpec& spec = getGrenadeSpec(grenade.type);
+    if (grenade.type == GrenadeType::Frag || grenade.type == GrenadeType::Sticky) {
+        applyExplosionDamage(
+            grenade.position,
+            spec.radiusMeters,
+            spec.maximumDamage,
+            grenade.ownerCombatantId,
+            grenade.stuckCombatantId
+        );
+    } else {
+        grenadeFields_.push_back({
+            grenade.type,
+            grenade.ownerCombatantId,
+            grenade.position,
+            spec.radiusMeters,
+            spec.durationSeconds,
+            0.0f
+        });
+        if (grenade.type == GrenadeType::Electrical) {
+            for (CombatantState& target : combatants_) {
+                if (!target.alive || target.id == grenade.ownerCombatantId) continue;
+                if ((target.footPosition - grenade.position).lengthSq() <=
+                    spec.radiusMeters * spec.radiusMeters) {
+                    target.shield = std::max(0.0f, target.shield - 60.0f);
+                }
+            }
+        }
+    }
+    grenadeBursts_.push_back({grenade.type, grenade.position, spec.emissiveColor, 0.8f});
+}
+
+void BattleEngine::tickGrenades(float dt) {
+    float remaining = std::clamp(dt, 0.0f, 10.0f);
+    while (remaining > 0.0f) {
+        const float step = std::min(remaining, 0.05f);
+        remaining -= step;
+
+        for (GrenadeBurst& burst : grenadeBursts_) burst.remainingSeconds -= step;
+        for (GrenadeField& field : grenadeFields_) {
+            field.remainingSeconds -= step;
+            field.pulsePhase += step * 4.0f;
+            if (field.type != GrenadeType::Zone && field.type != GrenadeType::Electrical) continue;
+            const GrenadeSpec& spec = getGrenadeSpec(field.type);
+            for (CombatantState& target : combatants_) {
+                if (!target.alive || target.id == field.ownerCombatantId) continue;
+                if ((target.footPosition - field.center).lengthSq() >
+                    field.radiusMeters * field.radiusMeters) {
+                    continue;
+                }
+                const float damage = spec.damagePerSecond * step;
+                if (field.type == GrenadeType::Electrical) {
+                    target.health = std::max(0.0f, target.health - damage);
+                } else {
+                    const float shieldDamage = std::min(target.shield, damage);
+                    target.shield -= shieldDamage;
+                    target.health = std::max(0.0f, target.health - (damage - shieldDamage));
+                }
+            }
+        }
+
+        for (GrenadeState& grenade : grenades_) {
+            const GrenadeSpec& spec = getGrenadeSpec(grenade.type);
+            grenade.ageSeconds += step;
+            grenade.remainingFuseSeconds -= step;
+
+            if (grenade.stuck) {
+                if (grenade.stuckCombatantId != 0) {
+                    for (const CombatantState& target : combatants_) {
+                        if (target.id == grenade.stuckCombatantId && target.alive) {
+                            grenade.position = target.footPosition + Vec3{0.0f, 1.0f, 0.0f};
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            const Vec3 previous = grenade.position;
+            grenade.velocity.y -= 9.81f * step;
+            const Vec3 candidate = grenade.position + grenade.velocity * step;
+            bool collided = candidate.y <= 0.12f;
+            Vec3 collisionNormal{0.0f, 1.0f, 0.0f};
+            uint32_t hitCombatantId = 0;
+
+            for (const CombatantState& target : combatants_) {
+                if (!target.alive || target.id == grenade.ownerCombatantId) continue;
+                if (makeCombatantHitbox(target.footPosition).contains(candidate, 0.12f)) {
+                    collided = true;
+                    hitCombatantId = target.id;
+                    collisionNormal = (candidate - (target.footPosition + Vec3{0.0f, 0.9f, 0.0f})).normalized();
+                    break;
+                }
+            }
+            if (!collided) {
+                for (const MapObject& object : customs_.getActiveMap().objects) {
+                    if (!MapBuilder::isSolid(object.type)) continue;
+                    const AABB bounds = object.computeWorldBounds();
+                    if (!bounds.contains(candidate, 0.12f)) continue;
+                    collided = true;
+                    if (previous.x < bounds.min.x) collisionNormal = {-1.0f, 0.0f, 0.0f};
+                    else if (previous.x > bounds.max.x) collisionNormal = {1.0f, 0.0f, 0.0f};
+                    else if (previous.z < bounds.min.z) collisionNormal = {0.0f, 0.0f, -1.0f};
+                    else if (previous.z > bounds.max.z) collisionNormal = {0.0f, 0.0f, 1.0f};
+                    else collisionNormal = {0.0f, 1.0f, 0.0f};
+                    break;
+                }
+            }
+
+            if (!collided) {
+                grenade.position = candidate;
+                continue;
+            }
+
+            grenade.position = candidate;
+            grenade.position.y = std::max(grenade.position.y, 0.12f);
+            if (grenade.type == GrenadeType::Sticky) {
+                grenade.stuck = true;
+                grenade.stuckCombatantId = hitCombatantId;
+                grenade.velocity = {};
+            } else if (grenade.type == GrenadeType::Zone ||
+                       grenade.type == GrenadeType::Smoke ||
+                       grenade.type == GrenadeType::Electrical) {
+                grenade.remainingFuseSeconds = 0.0f;
+            } else {
+                const float normalSpeed = dot(grenade.velocity, collisionNormal);
+                grenade.velocity -= collisionNormal * ((1.0f + spec.surfaceRestitution) * normalSpeed);
+                grenade.velocity.x *= 0.78f;
+                grenade.velocity.z *= 0.78f;
+                if (grenade.velocity.lengthSq() < 0.20f) grenade.velocity = {};
+            }
+        }
+
+        for (auto it = grenades_.begin(); it != grenades_.end();) {
+            if (it->remainingFuseSeconds <= 0.0f) {
+                const GrenadeState detonated = *it;
+                it = grenades_.erase(it);
+                detonateGrenade(detonated);
+            } else {
+                ++it;
+            }
+        }
+        grenadeFields_.erase(
+            std::remove_if(grenadeFields_.begin(), grenadeFields_.end(),
+                           [](const GrenadeField& field) { return field.remainingSeconds <= 0.0f; }),
+            grenadeFields_.end());
+        grenadeBursts_.erase(
+            std::remove_if(grenadeBursts_.begin(), grenadeBursts_.end(),
+                           [](const GrenadeBurst& burst) { return burst.remainingSeconds <= 0.0f; }),
+            grenadeBursts_.end());
+    }
 }
 
 const WeaponSpec& BattleEngine::getWeaponSpec(WeaponClass wc) {
@@ -73,9 +470,96 @@ const WeaponSpec& BattleEngine::getWeaponSpec(WeaponClass wc) {
     return kWeapons[idx];
 }
 
+const GrenadeSpec& BattleEngine::getGrenadeSpec(GrenadeType type) {
+    const size_t index = static_cast<size_t>(type);
+    return index < 5 ? kGrenades[index] : kGrenades[0];
+}
+
+float BattleEngine::computeRadialDamage(float maximumDamage, float radius, float distance) {
+    if (maximumDamage <= 0.0f || radius <= 0.0f || distance >= radius) return 0.0f;
+    return maximumDamage * (1.0f - std::clamp(distance / radius, 0.0f, 1.0f));
+}
+
+std::vector<Vec3> BattleEngine::predictGrenadeTrajectory(
+    const Vec3& start,
+    const Vec3& initialVelocity,
+    float durationSeconds,
+    float stepSeconds
+) {
+    const float step = std::clamp(stepSeconds, 0.01f, 0.10f);
+    const int count = std::clamp(static_cast<int>(durationSeconds / step), 1, 200);
+    std::vector<Vec3> points;
+    points.reserve(static_cast<size_t>(count) + 1);
+    Vec3 position = start;
+    Vec3 velocity = initialVelocity;
+    points.push_back(position);
+    for (int i = 0; i < count; ++i) {
+        velocity.y -= 9.81f * step;
+        position += velocity * step;
+        points.push_back(position);
+        if (position.y <= 0.0f) break;
+    }
+    return points;
+}
+
 void BattleEngine::initialize(const std::string& storagePath) {
     customs_.initializeBuiltInMaps(storagePath);
     startMatch(customs_.getHostedRoom().rules);
+}
+
+void BattleEngine::upsertRemoteCombatant(
+    uint32_t id,
+    const std::string& displayName,
+    const Vec3& footPosition,
+    float yawRad,
+    float health,
+    WeaponClass weapon
+) {
+    if (id == 0 || combatants_.empty() || id == combatants_.front().id) return;
+    if (!std::isfinite(footPosition.x) || !std::isfinite(footPosition.y) ||
+        !std::isfinite(footPosition.z) || !std::isfinite(yawRad) ||
+        !std::isfinite(health)) {
+        return;
+    }
+    auto existing = std::find_if(
+        combatants_.begin(),
+        combatants_.end(),
+        [id](const CombatantState& combatant) { return combatant.id == id; });
+    if (existing == combatants_.end()) {
+        CombatantState remote;
+        remote.id = id;
+        remote.displayName = displayName.substr(0, 64);
+        remote.isBot = false;
+        remote.isRemote = true;
+        remote.appearance.gender = (id & 1u) == 0u
+            ? BodyGender::BaseMale
+            : BodyGender::BaseFemale;
+        remote.appearance.skinLayer =
+            static_cast<SkinLayerId>((id % 5u) + 1u);
+        remote.appearance.teamId = 0;
+        remote.shield = 50.0f;
+        combatants_.push_back(std::move(remote));
+        existing = std::prev(combatants_.end());
+    }
+    existing->footPosition = footPosition;
+    existing->yawRad = yawRad;
+    existing->health = std::clamp(health, 0.0f, 1000.0f);
+    existing->alive = existing->health > 0.0f;
+    existing->remoteSilenceSeconds = 0.0f;
+    const size_t weaponIndex = std::min(static_cast<size_t>(weapon), size_t{4});
+    existing->equippedWeapon = static_cast<WeaponClass>(weaponIndex);
+}
+
+void BattleEngine::removeRemoteCombatant(uint32_t id) {
+    if (combatants_.empty() || id == combatants_.front().id) return;
+    combatants_.erase(
+        std::remove_if(
+            combatants_.begin(),
+            combatants_.end(),
+            [id](const CombatantState& combatant) {
+                return combatant.isRemote && combatant.id == id;
+            }),
+        combatants_.end());
 }
 
 void BattleEngine::startMatch(const CustomRoomRules& rules) {
@@ -254,9 +738,21 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
 
     if (risingY) {
         // Cycle through: In-Game Battle -> Custom Map Editor -> Character Locker -> Custom Room Host -> Building v2 Roadmap
-        uint8_t nextTab = (static_cast<uint8_t>(activeMenuTab_) + 1) % 6;
+        uint8_t nextTab =
+            (static_cast<uint8_t>(activeMenuTab_) + 1) % static_cast<uint8_t>(kActiveMenuTabCount);
         activeMenuTab_ = static_cast<ActiveMenuTab>(nextTab);
         editorState_.editorActive = (activeMenuTab_ == ActiveMenuTab::CustomMapEditor);
+        if (activeMenuTab_ == ActiveMenuTab::PauseAndControls) {
+            controlsScrollOffset_ = 0.0f;
+        }
+    }
+
+    if (activeMenuTab_ == ActiveMenuTab::PauseAndControls) {
+        const float scrollMax = static_cast<float>(std::max(
+            0,
+            BattleControlsPanel::controlLineCount() - BattleControlsPanel::kVisibleLines));
+        controlsScrollOffset_ += input.leftThumbstick.y * dt * 9.0f;
+        controlsScrollOffset_ = std::clamp(controlsScrollOffset_, 0.0f, scrollMax);
     }
 
     if (activeMenuTab_ == ActiveMenuTab::CharacterLocker) {
@@ -288,7 +784,8 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
     }
 
     // Match timer & respawn loop
-    if (!matchFinished_ && !editorState_.editorActive) {
+    const bool pauseMenuActive = (activeMenuTab_ == ActiveMenuTab::PauseAndControls);
+    if (!matchFinished_ && !editorState_.editorActive && !pauseMenuActive) {
         matchTimeRemainingSec_ -= dt;
         if (matchTimeRemainingSec_ <= 0.0f) {
             matchTimeRemainingSec_ = 0.0f;
@@ -298,28 +795,67 @@ void BattleEngine::tick(float dt, const VRControllerInput& input) {
 
     for (size_t i = 0; i < combatants_.size(); ++i) {
         auto& c = combatants_[i];
-        if (!c.alive) {
+        if (c.isRemote) c.remoteSilenceSeconds += dt;
+        if (!c.alive && !c.isRemote) {
             c.respawnTimerSec -= dt;
             if (c.respawnTimerSec <= 0.0f) {
                 respawnCombatant(c, static_cast<uint32_t>(i));
             }
         }
     }
+    combatants_.erase(
+        std::remove_if(
+            combatants_.begin() + std::min<size_t>(1, combatants_.size()),
+            combatants_.end(),
+            [](const CombatantState& combatant) {
+                return combatant.isRemote && combatant.remoteSilenceSeconds > 5.0f;
+            }),
+        combatants_.end());
 
     tickLocalPlayerVCSAndMovement(dt, input);
-    if (!editorState_.editorActive) {
+    if (!editorState_.editorActive && !pauseMenuActive) {
+        tickGrenadeInput(input);
         tickWeaponsAndShooting(dt, input);
+        tickGrenades(dt);
         tickBotsAI(dt);
         tickPickupsAndSpawners(dt);
     }
 
-    customs_.tickLanNetwork(dt, combatants_[0].footPosition, combatants_[0].yawRad, combatants_[0].kills);
+    if (!combatants_.empty()) {
+        const CombatantState& localPlayer = combatants_[0];
+        customs_.tickLanNetwork(
+            dt, localPlayer.footPosition, localPlayer.yawRad, localPlayer.kills);
+    }
 
     prevBtnA_ = input.buttonAPressed;
     prevBtnB_ = input.buttonBPressed;
     prevBtnX_ = input.buttonXPressed;
     prevBtnY_ = input.buttonYPressed;
     prevRightTrig_ = (input.rightTrigger > 0.65f);
+    prevGrenadeCycle_ = input.grenadeCyclePressed;
+    prevGrenadePin_ = input.grenadePinHeld;
+}
+
+void BattleEngine::tickGrenadeInput(const VRControllerInput& input) {
+    if (input.grenadeCyclePressed && !prevGrenadeCycle_) {
+        cyclePlayerGrenade();
+    }
+    const bool released = input.grenadeThrowReleased ||
+                          (!input.grenadePinHeld && prevGrenadePin_);
+    if (!released || combatants_.empty() || !combatants_[0].alive) return;
+
+    const CombatantState& player = combatants_[0];
+    const Quat playerYaw = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, player.yawRad);
+    const Quat aimRotation = playerYaw * input.rightAimRot;
+    const Vec3 aimDirection = aimRotation.forward();
+    const Vec3 origin = player.footPosition +
+                        playerYaw.rotate(input.rightAimPos) +
+                        aimDirection * 0.18f;
+    const Vec3 controllerVelocity = playerYaw.rotate(input.rightHandLinearVelocity);
+    const Vec3 throwVelocity = controllerVelocity +
+                               aimDirection * 6.0f +
+                               Vec3{0.0f, 1.5f, 0.0f};
+    spawnGrenade(selectedGrenadeType_, origin, throwVelocity, player.id);
 }
 
 void BattleEngine::tickLocalPlayerVCSAndMovement(float dt, const VRControllerInput& input) {
@@ -416,7 +952,8 @@ void BattleEngine::tickLocalPlayerVCSAndMovement(float dt, const VRControllerInp
         // Controlled low-sink descent rate (-2.1 m/s)
         player.velocity.y = std::max(player.velocity.y - 4.0f * dt, -2.1f * rules.gravityMultiplier);
     } else {
-        float moveSpeed = 5.6f * rules.moveSpeedMultiplier;
+        float moveSpeed = 5.6f * rules.moveSpeedMultiplier *
+                          movementScaleAt(player.footPosition);
         Vec3 wishVel = (forwardFlat * input.leftThumbstick.y + rightFlat * input.leftThumbstick.x) * moveSpeed;
         player.velocity.x = wishVel.x;
         player.velocity.z = wishVel.z;
@@ -436,7 +973,14 @@ void BattleEngine::tickLocalPlayerVCSAndMovement(float dt, const VRControllerInp
         player.velocity.y -= grav * dt;
     }
 
-    player.footPosition += player.velocity * dt;
+    const Vec3 movementStart = player.footPosition;
+    Vec3 desiredPosition = player.footPosition + player.velocity * dt;
+    const Vec3 horizontalResolved = resolveHorizontalCollisions(
+        movementStart,
+        {desiredPosition.x, movementStart.y, desiredPosition.z},
+        kPlayerCollisionRadius
+    );
+    player.footPosition = {horizontalResolved.x, desiredPosition.y, horizontalResolved.z};
 
     // 5. Ground, Platform, & JumpPad Collision
     bool hitJumpPad = false;
@@ -491,15 +1035,22 @@ void BattleEngine::tickWeaponsAndShooting(float dt, const VRControllerInput& inp
         }
 
         Quat playerYawQ = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, player.yawRad);
-        Vec3 muzzleWorld = player.footPosition + playerYawQ.rotate(input.rightHandPos);
-        Quat aimQ = playerYawQ * input.rightHandRot;
+        Quat aimQ = playerYawQ * input.rightAimRot;
         Vec3 aimDir = aimQ.forward();
+        Vec3 muzzleWorld = player.footPosition +
+                           playerYawQ.rotate(input.rightAimPos) +
+                           aimDir * kMuzzleForwardOffset;
 
-        fireWeapon(player, muzzleWorld, aimDir);
+        fireWeapon(player, muzzleWorld, aimDir, !prevRightTrig_);
     }
 }
 
-void BattleEngine::fireWeapon(CombatantState& shooter, const Vec3& muzzleOrigin, const Vec3& aimDir) {
+void BattleEngine::fireWeapon(
+    CombatantState& shooter,
+    const Vec3& muzzleOrigin,
+    const Vec3& aimDir,
+    bool zeroSpreadFirstPellet
+) {
     const WeaponSpec& spec = getWeaponSpec(shooter.equippedWeapon);
     shooter.fireCooldownSec = spec.fireIntervalSec;
     if (!customs_.getHostedRoom().rules.infiniteAmmo && shooter.currentAmmo > 0) {
@@ -510,8 +1061,9 @@ void BattleEngine::fireWeapon(CombatantState& shooter, const Vec3& muzzleOrigin,
     uint32_t seed = shooter.id * 9781u + shooter.currentAmmo * 313u + static_cast<uint32_t>(matchTimeRemainingSec_ * 100.0f);
 
     for (uint8_t pellet = 0; pellet < spec.pelletsPerShot; ++pellet) {
-        float rx = (pseudoRand01(seed) - 0.5f) * 2.0f * spec.spreadRadians;
-        float ry = (pseudoRand01(seed) - 0.5f) * 2.0f * spec.spreadRadians;
+        const float spread = (zeroSpreadFirstPellet && pellet == 0) ? 0.0f : spec.spreadRadians;
+        float rx = (pseudoRand01(seed) - 0.5f) * 2.0f * spread;
+        float ry = (pseudoRand01(seed) - 0.5f) * 2.0f * spread;
         Quat spreadQ = Quat::fromEulerYXZ(rx, ry, 0.0f);
         Vec3 shotDir = spreadQ.rotate(aimDir).normalized();
 
@@ -519,7 +1071,7 @@ void BattleEngine::fireWeapon(CombatantState& shooter, const Vec3& muzzleOrigin,
 
         // 1. Check world obstacle occlusion
         for (const auto& obj : customs_.getActiveMap().objects) {
-            if (!obj.climbable) continue;
+            if (!MapBuilder::isSolid(obj.type)) continue;
             AABB b = obj.computeWorldBounds();
             float tHit = 0.0f;
             Vec3 nHit;
@@ -542,10 +1094,7 @@ void BattleEngine::fireWeapon(CombatantState& shooter, const Vec3& muzzleOrigin,
                 continue; // Friendly fire disabled in Squad Arena
             }
 
-            AABB standardizedHitbox{
-                {target.footPosition.x - 0.36f, target.footPosition.y,        target.footPosition.z - 0.36f},
-                {target.footPosition.x + 0.36f, target.footPosition.y + 1.78f, target.footPosition.z + 0.36f}
-            };
+            AABB standardizedHitbox = makeCombatantHitbox(target.footPosition);
             float tHit = 0.0f;
             Vec3 nHit;
             if (standardizedHitbox.intersectsRay(muzzleOrigin, shotDir, bestDist, tHit, nHit)) {
@@ -629,48 +1178,45 @@ void BattleEngine::tickBotsAI(float dt) {
 
         if (nearestEnemy >= 0) {
             const CombatantState& enemy = combatants_[nearestEnemy];
+            const Vec3 botEye = bot.footPosition + Vec3{0.0f, 1.55f, 0.0f};
+            const Vec3 enemyEye = enemy.footPosition + Vec3{0.0f, 1.55f, 0.0f};
+            if (!hasLineOfSightForAi(botEye, enemyEye)) {
+                bot.aiDecisionTimer = std::max(bot.aiDecisionTimer, 0.35f);
+                continue;
+            }
             Vec3 toEnemy = enemy.footPosition - bot.footPosition;
             bot.yawRad = std::atan2(-toEnemy.x, -toEnemy.z);
 
             Vec3 moveDir = {toEnemy.x, 0.0f, toEnemy.z};
             float flatDist = moveDir.length();
-            if (flatDist > 7.5f) {
-                moveDir = moveDir / flatDist;
-                bot.footPosition.x += moveDir.x * 4.2f * dt;
-                bot.footPosition.z += moveDir.z * 4.2f * dt;
-                bot.walkPhase += dt * 7.0f;
-            }
-
-            // Bots periodically climb/jump onto spires and glide down
-            if (bot.aiDecisionTimer <= 0.0f) {
-                bot.aiDecisionTimer = 2.2f + static_cast<float>(i % 3) * 0.6f;
-                if (bot.onGround && (i % 2 == 0)) {
-                    bot.velocity.y = 8.5f;
-                    bot.onGround = false;
-                }
-            }
-
-            if (!bot.onGround) {
-                bot.isGliding = (bot.velocity.y < 0.0f && bot.footPosition.y > 2.5f);
-                float sink = bot.isGliding ? 3.5f : 13.0f;
-                bot.velocity.y -= sink * dt;
-                bot.footPosition.y += bot.velocity.y * dt;
+            bot.velocity = {0.0f, 0.0f, 0.0f};
+            bot.isGliding = false;
+            if (flatDist > 4.5f && flatDist < 22.0f) {
+                moveDir = moveDir / std::max(flatDist, 0.001f);
+                const float movementScale = movementScaleAt(bot.footPosition);
+                const float speed = 3.8f * movementScale;
+                const Vec3 desired = bot.footPosition + moveDir * (speed * dt);
+                bot.footPosition = resolveHorizontalCollisions(
+                    bot.footPosition, desired, kPlayerCollisionRadius);
+                bot.walkPhase += dt * 8.5f;
+                bot.locomotionSpeed = speed;
+            } else {
+                bot.locomotionSpeed = 0.0f;
             }
 
             bool hitPad = false;
-            float groundY = sampleGroundAndPlatformHeight(bot.footPosition, bot.footPosition.y, hitPad);
-            if (hitPad) {
-                bot.velocity.y = 14.0f;
-                bot.onGround = false;
-            } else if (bot.footPosition.y <= groundY) {
-                bot.footPosition.y = groundY;
-                bot.velocity.y = 0.0f;
-                bot.onGround = true;
-                bot.isGliding = false;
-            }
+            const float groundY =
+                sampleGroundAndPlatformHeight(bot.footPosition, bot.footPosition.y + 0.2f, hitPad);
+            bot.footPosition.y = groundY;
+            bot.velocity.y = 0.0f;
+            bot.onGround = true;
+            bot.footPosition.x = std::clamp(bot.footPosition.x, -28.0f, 28.0f);
+            bot.footPosition.z = std::clamp(bot.footPosition.z, -28.0f, 28.0f);
 
-            // Bot shoots when in range
-            if (flatDist < 32.0f && bot.fireCooldownSec <= 0.0f) {
+            bot.shootPoseSec = std::max(0.0f, bot.shootPoseSec - dt);
+
+            // Bot shoots when grounded and in range
+            if (flatDist < 32.0f && bot.fireCooldownSec <= 0.0f && bot.onGround) {
                 Vec3 botMuzzle = bot.footPosition + Vec3{0.0f, 1.35f, 0.0f};
                 Vec3 targetChest = enemy.footPosition + Vec3{0.0f, 1.25f, 0.0f};
                 Vec3 aim = (targetChest - botMuzzle).normalized();
@@ -680,6 +1226,7 @@ void BattleEngine::tickBotsAI(float dt) {
                                                  (pseudoRand01(seed) - 0.5f) * 0.09f, 0.0f);
                 fireWeapon(bot, botMuzzle, jitter.rotate(aim));
                 bot.fireCooldownSec = std::max(bot.fireCooldownSec, 0.45f);
+                bot.shootPoseSec = 0.35f;
             }
         }
     }
@@ -780,14 +1327,14 @@ void BattleEngine::buildFrameGeometry(
     outWorldMesh.clear();
     outHudMesh.clear();
 
-    // 1. Hexagonal Arena Floor Grid (-30m to +30m)
-    Color4 floorCol{0.09f, 0.13f, 0.20f, 1.0f};
+    // 1. Hexagonal Arena Floor Grid (-30m to +30m) — wet asphalt tone
+    Color4 floorCol{0.04f, 0.05f, 0.08f, 1.0f};
     CharacterSystem::appendHexPrism(outWorldMesh, {0.0f, -0.4f, 0.0f}, {0.0f, 0.0f, 0.0f},
                                     32.0f, 32.0f, 32.0f, 32.0f, floorCol, 2);
 
     // Subtle hexagonal floor ring markers
     for (int r = 8; r <= 24; r += 8) {
-        Color4 ringCol{0.12f, 0.26f, 0.45f, 1.0f};
+        Color4 ringCol{0.08f, 0.42f, 0.62f, 1.0f};
         CharacterSystem::appendHexPrism(outWorldMesh, {0.0f, -0.02f, 0.0f}, {0.0f, 0.02f, 0.0f},
                                         static_cast<float>(r), static_cast<float>(r),
                                         static_cast<float>(r), static_cast<float>(r), ringCol, 1);
@@ -805,6 +1352,8 @@ void BattleEngine::buildFrameGeometry(
     Vec3 worldLeftHand  = localPlayer.footPosition + playerYawQ.rotate(input.leftHandPos);
     Vec3 worldRightHand = localPlayer.footPosition + playerYawQ.rotate(input.rightHandPos);
     Quat worldRightRot  = playerYawQ * input.rightHandRot;
+    Vec3 worldRightAim = localPlayer.footPosition + playerYawQ.rotate(input.rightAimPos);
+    Quat worldRightAimRot = playerYawQ * input.rightAimRot;
 
     if (editorState_.editorActive) {
         Vec3 previewPos = customs_.snapPosition(
@@ -825,25 +1374,20 @@ void BattleEngine::buildFrameGeometry(
                                         {0.2f, 1.0f, 0.6f, 1.0f}, 7, false);
     }
 
-    // 4. Render Local Player Body (First-person IK arms & torso, head hidden) + All AI Bots / Peers
+    // 4. Corpses always use upright procedural ghost (P0 death fix). Alive packaged operators
+    // render via renderPackagedVisualAssets; alive procedural bodies only without GLBs.
     for (size_t i = 0; i < combatants_.size(); ++i) {
         const CombatantState& c = combatants_[i];
         if (!c.alive) {
-            // Downed / Respawning Ghost state: translucent cyan-blue low-poly hexagonal crystalline figure
-            CharacterAppearance ghostApp = c.appearance;
-            ghostApp.skinLayer = SkinLayerId::None_DefaultBlue;
-            ArticulatedPose ghostPose;
-            ghostPose.rootPos = c.footPosition;
-            ghostPose.bodyYawRad = c.yawRad;
-            ghostPose.leftHandWorld  = c.footPosition + Vec3{-0.3f, 1.1f, -0.2f};
-            ghostPose.rightHandWorld = c.footPosition + Vec3{ 0.3f, 1.1f, -0.2f};
-            MeshData gm = CharacterSystem::buildCharacterMesh(ghostApp, ghostPose, i == 0);
-            for (auto& v : gm.vertices) {
-                v.color = {0.25f, 0.88f, 1.0f, 0.55f};
-            }
-            uint32_t base = static_cast<uint32_t>(outWorldMesh.vertices.size());
-            outWorldMesh.vertices.insert(outWorldMesh.vertices.end(), gm.vertices.begin(), gm.vertices.end());
-            for (uint32_t idx : gm.indices) outWorldMesh.indices.push_back(base + idx);
+            appendCombatantCorpseGhostMesh(c, i, outWorldMesh);
+            continue;
+        }
+        const bool drawProceduralAlive =
+            !externalVisualAssetsEnabled_ || (c.isBot && i > 0);
+        if (externalVisualAssetsEnabled_ && i == 0) {
+            continue;
+        }
+        if (!drawProceduralAlive) {
             continue;
         }
 
@@ -859,8 +1403,13 @@ void BattleEngine::buildFrameGeometry(
             pose.rightHandWorld = worldRightHand;
         } else {
             Quat botYawQ = Quat::fromAxisAngle({0.0f, 1.0f, 0.0f}, c.yawRad);
-            Vec3 lLocal = c.isGliding ? Vec3{-0.62f, 1.38f, 0.0f} : Vec3{-0.24f, 1.22f, -0.32f};
-            Vec3 rLocal = c.isGliding ? Vec3{ 0.62f, 1.38f, 0.0f} : Vec3{ 0.24f, 1.25f, -0.38f};
+            const float stride = std::sin(c.walkPhase) * 0.08f;
+            Vec3 lLocal = {-0.24f + stride, 1.22f, -0.32f};
+            Vec3 rLocal = {0.24f - stride, 1.22f, -0.38f};
+            if (c.shootPoseSec > 0.0f) {
+                rLocal = {0.22f, 1.28f, -0.62f};
+                lLocal = {-0.18f, 1.15f, -0.42f};
+            }
             pose.leftHandWorld  = c.footPosition + botYawQ.rotate(lLocal);
             pose.rightHandWorld = c.footPosition + botYawQ.rotate(rLocal);
         }
@@ -874,24 +1423,156 @@ void BattleEngine::buildFrameGeometry(
     // 5. Render Equipped 3D Hexagonal Weapon in Right Hand
     if (localPlayer.alive) {
         const WeaponSpec& wSpec = getWeaponSpec(localPlayer.equippedWeapon);
-        Vec3 gunButt = worldRightHand + worldRightRot.forward() * -0.06f;
-        Vec3 gunMuzzle = worldRightHand + worldRightRot.forward() * 0.38f;
-        CharacterSystem::appendHexPrism(outWorldMesh, gunButt, gunMuzzle,
-                                        0.032f, 0.045f, 0.024f, 0.035f,
-                                        {0.20f, 0.24f, 0.30f, 1.0f}, 7);
-        CharacterSystem::appendHexPrism(outWorldMesh, gunMuzzle, gunMuzzle + worldRightRot.forward() * 0.08f,
-                                        0.018f, 0.018f, 0.018f, 0.018f,
-                                        wSpec.tracerColor, 7);
+        Vec3 gunButt = worldRightHand + worldRightAimRot.forward() * -0.06f;
+        Vec3 gunMuzzle = worldRightAim + worldRightAimRot.forward() * kMuzzleForwardOffset;
+        if (!externalVisualAssetsEnabled_) {
+            CharacterSystem::appendHexPrism(outWorldMesh, gunButt, gunMuzzle,
+                                            0.032f, 0.045f, 0.024f, 0.035f,
+                                            {0.20f, 0.24f, 0.30f, 1.0f}, 7);
+            CharacterSystem::appendHexPrism(outWorldMesh, gunMuzzle, gunMuzzle + worldRightAimRot.forward() * 0.08f,
+                                            0.018f, 0.018f, 0.018f, 0.018f,
+                                            wSpec.tracerColor, 7);
+        }
+
+        // Holographic combat laser uses the same OpenXR aim-pose ray as ballistics.
+        Vec3 laserEnd = gunMuzzle + worldRightAimRot.forward() * 18.0f;
+        float nearest = 18.0f;
+        for (const MapObject& object : customs_.getActiveMap().objects) {
+            if (!MapBuilder::isSolid(object.type)) continue;
+            float hitDistance = 0.0f;
+            Vec3 hitNormal;
+            if (object.computeWorldBounds().intersectsRay(
+                    gunMuzzle, worldRightAimRot.forward(), nearest, hitDistance, hitNormal)) {
+                nearest = hitDistance;
+                laserEnd = gunMuzzle + worldRightAimRot.forward() * nearest;
+            }
+        }
+        CharacterSystem::appendHexPrism(
+            outWorldMesh, gunMuzzle, laserEnd,
+            0.004f, 0.004f, 0.002f, 0.002f,
+            {0.0f, 1.8f, 2.4f, 0.72f}, 7, false);
     }
 
-    // 6. Active Weapon Tracers
+    // 6. Tactical ordnance canisters, holographic trajectory and HDR fields.
+    for (const GrenadeState& grenade : grenades_) {
+        const GrenadeSpec& spec = getGrenadeSpec(grenade.type);
+        const float beacon = grenade.type == GrenadeType::Sticky
+            ? 1.0f + 0.8f * std::fabs(std::sin(grenade.ageSeconds * 14.0f))
+            : 1.0f;
+        CharacterSystem::appendHexPrism(
+            outWorldMesh,
+            grenade.position + Vec3{0.0f, -0.10f, 0.0f},
+            grenade.position + Vec3{0.0f, 0.10f, 0.0f},
+            0.085f, 0.085f, 0.075f, 0.075f,
+            {0.12f, 0.15f, 0.19f, 1.0f}, 7);
+        CharacterSystem::appendHexPrism(
+            outWorldMesh,
+            grenade.position + Vec3{0.0f, -0.035f, 0.0f},
+            grenade.position + Vec3{0.0f, 0.035f, 0.0f},
+            0.092f, 0.092f, 0.092f, 0.092f,
+            {
+                spec.emissiveColor.r * beacon,
+                spec.emissiveColor.g * beacon,
+                spec.emissiveColor.b * beacon,
+                1.0f
+            },
+            7);
+    }
+
+    if (input.grenadePinHeld && localPlayer.alive) {
+        const Vec3 previewStart = worldRightAim + worldRightAimRot.forward() * 0.18f;
+        const Vec3 previewVelocity =
+            playerYawQ.rotate(input.rightHandLinearVelocity) +
+            worldRightAimRot.forward() * 6.0f + Vec3{0.0f, 1.5f, 0.0f};
+        const std::vector<Vec3> preview =
+            predictGrenadeTrajectory(previewStart, previewVelocity, 2.5f, 0.10f);
+        const Color4 previewColor = getGrenadeSpec(selectedGrenadeType_).emissiveColor;
+        for (size_t i = 1; i < preview.size(); ++i) {
+            CharacterSystem::appendHexPrism(
+                outWorldMesh, preview[i - 1], preview[i],
+                0.009f, 0.009f, 0.006f, 0.006f,
+                previewColor, 7, false);
+        }
+        if (!preview.empty()) {
+            const Vec3 landing = preview.back();
+            CharacterSystem::appendHexPrism(
+                outWorldMesh,
+                landing + Vec3{0.0f, 0.006f, 0.0f},
+                landing + Vec3{0.0f, 0.018f, 0.0f},
+                0.52f, 0.52f, 0.52f, 0.52f,
+                {previewColor.r, previewColor.g, previewColor.b, 0.55f}, 7);
+        }
+    }
+
+    for (const GrenadeField& field : grenadeFields_) {
+        const GrenadeSpec& spec = getGrenadeSpec(field.type);
+        const float pulse = 0.88f + 0.12f * std::sin(field.pulsePhase);
+        const int layers = field.type == GrenadeType::Smoke ? 7 : 5;
+        for (int layer = 0; layer < layers; ++layer) {
+            const float t = static_cast<float>(layer) / static_cast<float>(layers);
+            const float radius = field.radiusMeters * std::sqrt(std::max(0.05f, 1.0f - t * t));
+            Color4 color = spec.emissiveColor;
+            color.r *= pulse;
+            color.g *= pulse;
+            color.b *= pulse;
+            color.a = field.type == GrenadeType::Smoke ? 0.30f : 0.14f;
+            CharacterSystem::appendHexPrism(
+                outWorldMesh,
+                field.center + Vec3{0.0f, t * field.radiusMeters, 0.0f},
+                field.center + Vec3{0.0f, t * field.radiusMeters + 0.035f, 0.0f},
+                radius, radius, radius, radius, color, 7);
+        }
+        if (field.type == GrenadeType::Electrical) {
+            for (int arc = 0; arc < 8; ++arc) {
+                const float angle = field.pulsePhase + static_cast<float>(arc) * (kPi * 0.25f);
+                const Vec3 end = field.center + Vec3{
+                    std::cos(angle) * field.radiusMeters,
+                    0.4f + static_cast<float>(arc % 3) * 0.7f,
+                    std::sin(angle) * field.radiusMeters
+                };
+                CharacterSystem::appendHexPrism(
+                    outWorldMesh, field.center + Vec3{0.0f, 0.35f, 0.0f}, end,
+                    0.018f, 0.018f, 0.007f, 0.007f,
+                    (arc % 2 == 0)
+                        ? Color4{0.1f, 2.2f, 3.4f, 0.95f}
+                        : Color4{1.5f, 0.2f, 3.2f, 0.95f},
+                    7, false);
+            }
+        }
+    }
+
+    for (const GrenadeBurst& burst : grenadeBursts_) {
+        const float radius = 0.4f + (0.8f - burst.remainingSeconds) * 3.0f;
+        CharacterSystem::appendHexPrism(
+            outWorldMesh,
+            burst.center - Vec3{0.0f, radius * 0.5f, 0.0f},
+            burst.center + Vec3{0.0f, radius * 0.5f, 0.0f},
+            radius, radius, radius * 0.65f, radius * 0.65f,
+            burst.emissiveColor, 7);
+        if (burst.type == GrenadeType::Frag) {
+            for (int shard = 0; shard < 10; ++shard) {
+                const float angle = static_cast<float>(shard) * (2.0f * kPi / 10.0f);
+                const Vec3 end = burst.center + Vec3{
+                    std::cos(angle) * radius * 2.2f,
+                    0.3f + static_cast<float>(shard % 3) * 0.35f,
+                    std::sin(angle) * radius * 2.2f
+                };
+                CharacterSystem::appendHexPrism(
+                    outWorldMesh, burst.center, end,
+                    0.014f, 0.014f, 0.004f, 0.004f,
+                    {3.2f, 0.65f, 0.08f, 1.0f}, 7, false);
+            }
+        }
+    }
+
+    // 7. Active Weapon Tracers
     for (const auto& tr : tracers_) {
         CharacterSystem::appendHexPrism(outWorldMesh, tr.start, tr.end,
                                         0.016f, 0.016f, 0.010f, 0.010f,
                                         tr.color, 7, false);
     }
 
-    // 7. Wrist & Spatial VR HUD Bars (Health, Shield, Ammo, Mode / Roadmap V2 Badge, Locker 3D Mannequin Preview)
+    // 8. Wrist & Spatial VR HUD Bars (Health, Shield, Ammo, Mode / Roadmap V2 Badge, Locker 3D Mannequin Preview)
     Quat headWorldQ = playerYawQ * input.headRot;
     Vec3 hudCenter = localPlayer.footPosition + playerYawQ.rotate(input.headPos) + headWorldQ.forward() * 1.45f;
     Vec3 hudRight  = headWorldQ.right();
@@ -919,6 +1600,15 @@ void BattleEngine::buildFrameGeometry(
 
     // When Character Locker is open, render a full-body 3D turntable mannequin in front of the player
     // so they can inspect the Base Male / Base Female hexagonal blue geometry and layered graphical skins!
+    if (activeMenuTab_ == ActiveMenuTab::PauseAndControls) {
+        BattleControlsPanel::appendPauseMenuPanel(
+            outHudMesh,
+            hudCenter + headWorldQ.forward() * 0.35f,
+            hudRight,
+            hudUp,
+            controlsScrollOffset_);
+    }
+
     if (activeMenuTab_ == ActiveMenuTab::CharacterLocker) {
         ArticulatedPose previewPose;
         previewPose.rootPos = hudCenter - hudUp * 0.75f + headWorldQ.forward() * 0.45f;

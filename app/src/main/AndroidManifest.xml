@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    android:versionCode="100"
-    android:versionName="1.0.0-v1"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:versionCode="111"
+    android:versionName="1.0.11"
     android:installLocation="auto">
 
     <!-- Network permissions for LAN/UDP Custom Room Hosting & Discovery -->
@@ -10,6 +11,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
 
     <!-- Meta Quest VR Hardware Features -->
     <uses-feature
@@ -20,13 +22,20 @@
         android:glEsVersion="0x00030002"
         android:required="true" />
     <uses-feature
+        android:name="android.hardware.touchscreen"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.faketouch"
+        android:required="false" />
+    <uses-feature
         android:name="oculus.software.handtracking"
         android:required="false" />
 
     <application
         android:allowBackup="true"
-        android:label="Population Misfits"
-        android:hasCode="false">
+        android:icon="@drawable/ic_rebel_citizens"
+        android:label="Rebel Citizens"
+        android:hasCode="true">
 
         <!-- Supported Meta Quest Devices: Quest 2, Quest Pro, Quest 3, Quest 3S -->
         <meta-data
@@ -43,17 +52,19 @@
 
         <activity
             android:name="android.app.NativeActivity"
-            android:label="Population Misfits"
+            android:label="Rebel Citizens"
             android:configChanges="screenSize|screenLayout|orientation|keyboardHidden|keyboard|navigation|uiMode|density"
-            android:excludeFromRecents="false"
+            android:excludeFromRecents="true"
             android:launchMode="singleTask"
+            android:resizeableActivity="false"
             android:screenOrientation="landscape"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
-            android:exported="true">
+            android:exported="true"
+            tools:ignore="DiscouragedApi,NonResizeableActivity,RedundantLabel">
 
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="population_misfits" />
+                android:value="rebel_citizens" />
             <meta-data
                 android:name="com.oculus.vr.focusaware"
                 android:value="true" />

@@ -1,0 +1,24 @@
+name = "rebel-citizens-weur"
+main = "worker.js"
+compatibility_date = "2026-11-26"
+account_id = "53df94b4ce710e6ec5027f9f7889fa12"
+workers_dev = true
+
+[placement]
+mode = "smart"
+
+[observability]
+enabled = true
+head_sampling_rate = 1.0
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.10
+
+[[durable_objects.bindings]]
+name = "REBEL_ROOMS"
+class_name = "RebelRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RebelRoomDO"]

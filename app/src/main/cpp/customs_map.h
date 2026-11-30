@@ -21,7 +21,16 @@ enum class MapAssetType : uint8_t {
     SpawnSquadOmega = 9, // Squad Omega (Orange) spawn pad
     WeaponSpawner = 10,  // Spawns AR/SMG/Shotgun/Sniper/Pistol pickups
     ShieldSodaSpawner = 11, // Spawns Shield Soda (+50 shield) / Medkit (+50 HP)
-    NeonArchway = 12     // Decorative illuminated hexagonal archway
+    NeonArchway = 12,    // Decorative illuminated hexagonal archway
+    BuildingBlock = 13,  // Multi-story solid building shell
+    FireEscape = 14,     // Climbable exterior steel stairs and landings
+    SkyBridge = 15,      // Elevated enclosed pedestrian bridge
+    RooftopHvac = 16,    // Rooftop mechanical cover
+    PipeRun = 17,        // Industrial service pipe run
+    NeonStorefront = 18, // Street-level emissive storefront facade
+    JerseyBarrier = 19,  // Sculpted concrete traffic barrier
+    PoliceCruiser = 20,  // Armored police vehicle cover
+    WetStreet = 21       // Rain-slicked asphalt and crosswalk surface
 };
 
 enum class MaterialSwatch : uint8_t {
@@ -153,6 +162,7 @@ public:
 
     static const char* getAssetTypeName(MapAssetType type);
     static const char* getSwatchName(MaterialSwatch swatch);
+    static const char* getStorefrontLabel(uint8_t subType);
     static void appendMapObjectGeometry(MeshData& mesh, const MapObject& obj, bool highlighted = false);
 
 private:
@@ -165,6 +175,7 @@ private:
     float lanBroadcastTimer_ = 0.0f;
 
     void createHexCitadelMap();
+    void createCyberpunkDistrictMap();
     void createNeonSpireArenaMap();
     void createSkybridgeClashMap();
     void openLanSocket(uint16_t port);

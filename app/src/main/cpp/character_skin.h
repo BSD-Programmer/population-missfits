@@ -45,7 +45,7 @@ struct CharacterAppearance {
     SkinLayerId skinLayer = SkinLayerId::None_DefaultBlue;
     bool visorOverlayEnabled = true;
     bool armorOverlayEnabled = true;
-    bool dorsalWingPackEnabled = true;
+    bool dorsalWingPackEnabled = false;
     uint8_t teamId = 0; // 0 = FFA/Self, 1 = Squad Alpha (Cyan/Blue), 2 = Squad Omega (Orange/Red)
 };
 
